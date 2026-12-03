@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=CyberZro Intelligence
+GenericName=Local intelligence workstation
+Comment=Review public intelligence, evidence and local reports
+Exec=czi
+TryExec=czi
+Icon=cyberzro-intelligence
+Terminal=false
+Categories=System;Utility;
+StartupNotify=true
+Keywords=CyberZro;CZI;Security;Intelligence;Research;

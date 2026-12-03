@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/bin/python -I -c 'import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.home() / ".local/share/czi-app")); runpy.run_module("czi", run_name="__main__")' "$@"

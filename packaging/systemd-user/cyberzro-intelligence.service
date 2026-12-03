@@ -1,0 +1,10 @@
+[Unit]
+Description=CyberZro Intelligence public-source collection
+ConditionPathIsExecutable=%h/.local/bin/czi
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/czi refresh --scheduled
+TimeoutStartSec=180
+UMask=0077
+NoNewPrivileges=yes

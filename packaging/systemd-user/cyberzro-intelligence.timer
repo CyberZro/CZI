@@ -1,0 +1,11 @@
+[Unit]
+Description=CyberZro Intelligence briefing collection at 09:30 Central
+
+[Timer]
+OnCalendar=*-*-* 09:30:00 America/Chicago
+AccuracySec=1min
+Persistent=true
+Unit=cyberzro-intelligence.service
+
+[Install]
+WantedBy=timers.target
