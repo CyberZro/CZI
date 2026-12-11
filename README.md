@@ -1,9 +1,11 @@
 # CyberZro Intelligence (CZI)
 
-CZI is a native, local-first intelligence workstation for Linux. It organizes public
-research, defensive advisories and release metadata across seven tracks. The dashboard,
-saved findings and report archive work offline. An observed source claim is not
+CZI is a native, local-first daily news reader for Linux. It organizes public
+research, defensive advisories and release metadata across seven tracks. The front page,
+saved stories and report archive work offline. An observed source claim is not
 independent verification, and a collection digest is not a technical investigation.
+
+Open the front page for a lead story and a chronological wire. Choose a desk under **Sections**, open a headline for its source brief, or browse dated digests under **Archive**. [News selection and reader behavior](docs/NEWS.md).
 
 **Start from a checkout** with Python 3.11+ and PySide6 available.
 

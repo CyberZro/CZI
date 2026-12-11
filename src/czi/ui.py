@@ -7,32 +7,26 @@ from threading import Event
 from PySide6.QtCore import QByteArray, QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGridLayout, QHBoxLayout,
-    QInputDialog, QListWidget, QListWidgetItem, QMainWindow, QMenu, QPlainTextEdit, QSizePolicy,
+    QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+    QInputDialog, QMainWindow, QMenu, QPlainTextEdit, QSizePolicy,
     QSpinBox, QStackedWidget, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
 
 from . import APP_ID, NAME
 from .collection import RunResult, refresh
-from .domain import PRIORITY, Track
+from .domain import Track
 from .editorial import opportunities
+from .news import Story
 from .reports import archive, export_report, import_report, revision, shortlist, trend_snapshot
 from .sources import SOURCES, enabled_sources
 from .timekeeping import CENTRAL, civil_start, display, due_day, iso_day, local_day, now_utc, parse, stamp
-from .ui_findings import FindingsPage, button, scroll
+from .ui_findings import FindingDetail, FindingsPage, button, scroll
+from .ui_news import NewsFront
 from .ui_theme import icon, label, style
 
 
-NAV = ("Intelligence Dashboard", "Read First", "Critical Alerts", *Track, "Research Opportunities",
+NAV = ("Front page", "Read First", "Critical Alerts", *Track, "Research Opportunities",
        "Saved Intelligence", "Report Archive", "Intelligence Trends", "Source Health", "Settings")
-
-
-def panel() -> tuple[QFrame, QVBoxLayout]:
-    frame = QFrame()
-    frame.setObjectName("panel")
-    lay = QVBoxLayout(frame)
-    lay.setContentsMargins(15, 12, 15, 13)
-    return frame, lay
 
 
 def clear(layout):
@@ -62,128 +56,6 @@ def find_button(row, open_item):
     widget.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
     widget.setToolTip(row["title"].replace("<", "‹").replace(">", "›"))
     return widget
-
-
-class Dashboard(QWidget):
-    def __init__(self, host):
-        super().__init__()
-        self.host = host
-        root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 20)
-        root.setSpacing(12)
-        root.addWidget(label("INTELLIGENCE WORKSPACE   /   LOCAL FIRST", "eyebrow"))
-        root.addWidget(label("Intelligence Dashboard", "title"))
-        self.window = label("", "muted", wrap=True)
-        root.addWidget(self.window)
-        self.alert = button("", lambda: host.navigate("Critical Alerts"))
-        self.alert.setObjectName("criticalStrip")
-        root.addWidget(self.alert)
-        root.addWidget(label("Read First", "section"))
-        self.first = QGridLayout()
-        self.first.setSpacing(8)
-        root.addLayout(self.first)
-        root.addWidget(label("Seven tracks", "section"))
-        self.tracks = QGridLayout()
-        self.tracks.setSpacing(8)
-        root.addLayout(self.tracks)
-        root.addWidget(label("Priority research", "section"))
-        self.priority = QVBoxLayout()
-        root.addLayout(self.priority)
-        root.addWidget(label("Research opportunities", "section"))
-        self.actions = QVBoxLayout()
-        root.addLayout(self.actions)
-        root.addWidget(label("Recent material updates", "section"))
-        self.changes = QVBoxLayout()
-        root.addLayout(self.changes)
-        footer = QGridLayout()
-        trend_panel, t = panel()
-        t.addWidget(label("7 / 30 day patterns", "section"))
-        self.trends = label("", "muted", wrap=True)
-        t.addWidget(self.trends)
-        t.addWidget(button("Open intelligence trends", lambda: host.navigate("Intelligence Trends")))
-        health_panel, h = panel()
-        h.addWidget(label("Collection health", "section"))
-        self.health = label("", "muted", wrap=True)
-        h.addWidget(self.health)
-        h.addWidget(button("Open source health", lambda: host.navigate("Source Health")))
-        footer.addWidget(trend_panel, 0, 0)
-        footer.addWidget(health_panel, 0, 1)
-        footer.setColumnStretch(0, 1)
-        footer.setColumnStretch(1, 1)
-        root.addLayout(footer)
-        root.addStretch()
-
-    def load(self, now, top, health):
-        store, open_item = self.host.store, self.host.open_item
-        day, when = local_day(now), stamp(now)
-        since = stamp(civil_start(day - timedelta(days=1)))
-        alert_since = stamp(civil_start(day - timedelta(days=29)))
-        self.window.setText(f"Research window  {display(since)} → {display(when)}  ·  publication, catalog or discovery dates labeled")
-        alerts = count_alerts(store, alert_since)
-        self.alert.setVisible(bool(alerts))
-        self.alert.setText(f"URGENT  /  {alerts} recent CISA KEV designations or material updates")
-        for grid in (self.first, self.tracks, self.priority, self.actions, self.changes):
-            clear(grid)
-        for i, row in enumerate(top[:3]):
-            card, body = panel()
-            obs = row["observation"]
-            body.addWidget(label(f"0{i+1}  /  {obs['evidence']}" + ("  ·  CISA KEV" if row["urgent"] else ""),
-                                 "critical" if row["urgent"] else "eyebrow", wrap=True))
-            body.addWidget(find_button(row, open_item))
-            body.addWidget(label(obs["publisher"] + "  ·  " + display(row["relevance_at"]), "caption", wrap=True))
-            self.first.addWidget(card, 0, i)
-            self.first.setColumnStretch(i, 1)
-        if not top:
-            card, body = panel()
-            body.addWidget(label("No qualifying findings in the cached research window.", wrap=True))
-            body.addWidget(label("Refresh approved sources, or explore saved findings and historical reports offline.",
-                                 "muted", wrap=True))
-            self.first.addWidget(card, 0, 0, 1, 3)
-        with store.read() as db:
-            counts = dict(db.execute("""SELECT t.track,count(*) FROM event_tracks t JOIN findings f
-                ON f.event_id=t.event_id WHERE f.qualifies=1 AND f.relevance_at BETWEEN ? AND ? GROUP BY t.track""",
-                                     (since, when)).fetchall())
-        for i, track in enumerate(Track):
-            card, body = panel()
-            body.addWidget(label(str(counts.get(track, 0)), "metric"))
-            action = button(track, lambda _=False, t=track: self.host.navigate(t))
-            action.setMinimumWidth(0)
-            action.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            body.addWidget(action)
-            self.tracks.addWidget(card, i // 4, i % 4)
-            self.tracks.setColumnStretch(i % 4, 1)
-        for track in PRIORITY:
-            card, body = panel()
-            body.addWidget(label(track, "eyebrow", wrap=True))
-            hits = store.list_findings(track=track, since=since, until=when, qualifying=True, limit=1,
-                                       weights=self.host.prefs.weights)
-            for row in hits:
-                body.addWidget(find_button(row, open_item))
-                statement = row["observation"]["summary"][:240]
-                if statement:
-                    body.addWidget(label(statement, "muted", wrap=True))
-            if not hits:
-                body.addWidget(label("No qualifying cached evidence in this window.", "muted"))
-            self.priority.addWidget(card)
-        for task in opportunities(top):
-            self.actions.addWidget(button(task.headline[:95], lambda _=False, i=task.event_id: open_item(i)))
-            self.actions.addWidget(label(task.action, "muted", wrap=True))
-        if not opportunities(top):
-            self.actions.addWidget(label("No source-linked actions are available in this window.", "muted"))
-        changes = store.list_findings(material=True, since=alert_since, limit=3)
-        for row in changes:
-            self.changes.addWidget(find_button(row, open_item))
-        if not changes:
-            self.changes.addWidget(label("No material source revisions captured in the last 30 days.", "muted"))
-        latest = health["latest"] or {}
-        last = health["last_success"] or {}
-        misses = sum(r["status"] not in {"ok"} for r in health["sources"] if r["id"] in self.host.active_ids())
-        self.health.setText(f"Last run: {latest.get('status', 'none')} · {display(latest.get('completed_at'))}\n"
-                            f"Last complete: {display(last.get('completed_at'))} · {misses} enabled sources not healthy")
-        seven, thirty = [trend_snapshot(store, day, days) for days in (7, 30)]
-        self.trends.setText("\n".join(f"{n} days · {sum(r['covered'] == n for r in rows)}/7 tracks with full daily "
-                                      "fetch coverage. Counts describe collected events."
-                                      for n, rows in ((7, seven), (30, thirty))))
 
 
 def count_alerts(store, since):
@@ -417,29 +289,42 @@ class MainWindow(QMainWindow):
         self.refresh_button = button("Refresh sources", self.manual_refresh, primary=True)
         top.addWidget(self.refresh_button)
         root.addWidget(header)
-        shell = QHBoxLayout()
-        shell.setSpacing(0)
-        root.addLayout(shell, 1)
-        rail = QFrame()
-        rail.setObjectName("rail")
-        rail.setFixedWidth(219)
-        navbox = QVBoxLayout(rail)
-        navbox.setContentsMargins(10, 14, 9, 11)
-        navbox.addWidget(label("WORKSPACE", "eyebrow"))
-        self.nav = QListWidget()
-        self.nav.setObjectName("nav")
-        self.nav.setAccessibleName("Workspace navigation")
-        for name in NAV:
-            item = QListWidgetItem(name)
-            item.setToolTip(name)
-            self.nav.addItem(item)
-        navbox.addWidget(self.nav, 1)
-        navbox.addWidget(label("LOCAL STORAGE  /  NO CLOUD SYNC", "caption"))
-        shell.addWidget(rail)
+        navbox = QHBoxLayout()
+        navbox.setContentsMargins(16, 4, 16, 4)
+        root.addLayout(navbox)
+        navbox.addWidget(button("Front page", self.restore_dashboard))
+        for title, choices in (("Sections", tuple(Track)), ("More", (
+                "Read First", "Critical Alerts", "Research Opportunities", "Intelligence Trends",
+                "Source Health", "Settings"))):
+            entry = button(title)
+            menu = QMenu(entry)
+            for name in choices:
+                action = menu.addAction(str(name))
+                action.triggered.connect(lambda checked=False, n=name: self.navigate(n))
+            entry.setMenu(menu)
+            navbox.addWidget(entry)
+        navbox.addWidget(button("Search", self.focus_search))
+        navbox.addWidget(button("Saved", lambda: self.navigate("Saved Intelligence")))
+        navbox.addWidget(button("Archive", lambda: self.navigate("Report Archive")))
+        navbox.addStretch()
         self.stack = QStackedWidget()
-        shell.addWidget(self.stack, 1)
-        self.dashboard = Dashboard(self)
-        self.dashboard_scroll = scroll(self.dashboard)
+        root.addWidget(self.stack, 1)
+        self.news = NewsFront(self)
+        self.reader = FindingDetail(store, self.message)
+        self.reader.heading.setObjectName("storyTitle")
+        self.reader.summary.setObjectName("storyBody")
+        reader_page = QWidget()
+        reader_layout = QVBoxLayout(reader_page)
+        reader_layout.setContentsMargins(32, 16, 32, 20)
+        reader_layout.addWidget(button("Back to headlines", self.back_to_news))
+        reader_layout.addWidget(self.reader)
+        notes = button("Saved status and notes")
+        notes.setCheckable(True)
+        notes.toggled.connect(self.reader.reviewbox.setVisible)
+        reader_layout.addWidget(notes)
+        self.reader_notes = notes
+        self.reader_scroll = scroll(reader_page)
+        self.return_view = NAV[0]
         self.findings = FindingsPage(store, lambda: self.prefs, self.message)
         self.research = plain()
         self.trends = plain()
@@ -447,7 +332,7 @@ class MainWindow(QMainWindow):
         self.archive = ArchivePage(self)
         self.settings = SettingsPage(self)
         self.settings_scroll = scroll(self.settings)
-        for widget in (self.dashboard_scroll, self.findings, self.research, self.trends, self.health_text,
+        for widget in (self.news, self.reader_scroll, self.findings, self.research, self.trends, self.health_text,
                        self.archive, self.settings_scroll):
             self.stack.addWidget(widget)
         self.compact = QDialog(self)
@@ -459,15 +344,14 @@ class MainWindow(QMainWindow):
         comp.addWidget(self.compact_summary)
         self.compact_list = QVBoxLayout()
         comp.addLayout(self.compact_list, 1)
-        comp.addWidget(button("Open full dashboard", self.restore_dashboard, primary=True))
+        comp.addWidget(button("Open front page", self.restore_dashboard, primary=True))
         self.tray = self.make_tray()
         self.apply_style()
         if prefs.geometry:
             self.restoreGeometry(QByteArray.fromBase64(prefs.geometry.encode()))
         if prefs.compact_geometry:
             self.compact.restoreGeometry(QByteArray.fromBase64(prefs.compact_geometry.encode()))
-        self.nav.currentRowChanged.connect(lambda i: self.show_view(NAV[i]) if i >= 0 else None)
-        self.nav.setCurrentRow(0)
+        self.show_view(NAV[0])
         self.health_key = self.header_key()
         self.operational = QTimer(self)
         self.operational.setInterval(20000)
@@ -501,7 +385,7 @@ class MainWindow(QMainWindow):
         tray = QSystemTrayIcon(self)
         tray.setToolTip(f"{NAME} (CZI)")
         menu = QMenu(self)
-        for title, fn in (("Open Dashboard", self.restore_dashboard), ("Compact Mode", self.show_compact),
+        for title, fn in (("Open front page", self.restore_dashboard), ("Compact Mode", self.show_compact),
                           ("Refresh Sources", self.manual_refresh), ("Today's Briefing", self.today_report),
                           ("Source Health", lambda: self.restore_view("Source Health")),
                           ("Settings", lambda: self.restore_view("Settings")), ("Quit", self.close)):
@@ -522,18 +406,17 @@ class MainWindow(QMainWindow):
 
     def header_key(self):
         latest = self.store.health()["latest"] or {}
-        return latest.get("id"), latest.get("status")
+        return latest.get("id"), latest.get("status"), local_day(now_utc())
 
     def update_header(self):
         health = self.store.health()
         latest, previous = health["latest"] or {}, health["last_success"] or {}
         enabled = self.active_ids()
-        ok = sum(row["status"] == "ok" for row in health["sources"] if row["id"] in enabled)
         network = ("Offline mode" if self.prefs.offline else "Collecting" if self.thread else
                    "Last run unavailable" if latest.get("status") == "failed" else
-                   "Cached · no connectivity probe")
-        self.state_text.setText(f"{network}  ·  {ok}/{len(enabled)} sources healthy  ·  Last complete "
-                                f"{display(previous.get('completed_at'))}")
+                   "Partial coverage" if latest.get("status") == "partial" else "Local edition")
+        self.state_text.setText(f"{network}  ·  Last complete refresh {display(previous['completed_at'])}"
+                                if previous.get("completed_at") else network)
         self.refresh_button.setEnabled(not self.prefs.offline and not self.thread and bool(enabled))
 
     def top_rows(self, now):
@@ -544,9 +427,9 @@ class MainWindow(QMainWindow):
         self.view = name
         now = now_utc()
         try:
-            if name == NAV[0]:
-                self.dashboard.load(now, self.top_rows(now), self.store.health())
-                self.stack.setCurrentWidget(self.dashboard_scroll)
+            if name == NAV[0] or isinstance(name, Track):
+                self.news.load(now, name if isinstance(name, Track) else None)
+                self.stack.setCurrentWidget(self.news)
             elif name == "Report Archive":
                 self.archive.reload()
                 self.stack.setCurrentWidget(self.archive)
@@ -609,11 +492,7 @@ class MainWindow(QMainWindow):
         return "\n".join(result)
 
     def navigate(self, name):
-        index = NAV.index(name)
-        if self.nav.currentRow() == index:
-            self.show_view(NAV[index])
-        else:
-            self.nav.setCurrentRow(index)
+        self.show_view(NAV[NAV.index(name)])
 
     def restore_view(self, name):
         self.compact.hide()
@@ -639,9 +518,23 @@ class MainWindow(QMainWindow):
     def open_item(self, id_):
         self.compact.hide()
         self.show()
-        self.view = "finding"
-        self.findings.configure("Finding detail", select=id_)
-        self.stack.setCurrentWidget(self.findings)
+        self.return_view = self.view if isinstance(self.view, Track) else NAV[0]
+        self.reader.load(id_)
+        if self.reader.row:
+            story = Story.from_row(self.reader.row)
+            self.reader.identity.setText(f"{story.section}   /   {story.publisher}   /   {story.dateline}   /   {story.evidence}")
+        self.reader_notes.setChecked(False)
+        self.reader.reviewbox.setVisible(False)
+        self.view = "Story"
+        self.stack.setCurrentWidget(self.reader_scroll)
+        self.reader_scroll.verticalScrollBar().setValue(0)
+
+    def back_to_news(self):
+        if self.news.now and self.news.section == (self.return_view if isinstance(self.return_view, Track) else None):
+            self.view = self.return_view
+            self.stack.setCurrentWidget(self.news)
+        else:
+            self.navigate(self.return_view)
 
     def focus_search(self):
         if self.stack.currentWidget() is not self.findings:
@@ -675,7 +568,7 @@ class MainWindow(QMainWindow):
             if key != self.health_key:
                 self.health_key = key
                 self.update_header()
-                if self.view in {NAV[0], "Source Health"}:
+                if self.view in {NAV[0], "Source Health"} or isinstance(self.view, Track):
                     self.show_view(self.view)
                 if self.compact.isVisible():
                     self.update_compact()
@@ -728,7 +621,7 @@ class MainWindow(QMainWindow):
             return
         self.update_header()
         self.health_key = self.header_key()
-        if self.view in {NAV[0], "Source Health"}:
+        if self.view in {NAV[0], "Source Health"} or isinstance(self.view, Track):
             self.show_view(self.view)
         if self.compact.isVisible():
             self.update_compact()

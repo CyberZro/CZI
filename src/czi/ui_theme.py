@@ -50,6 +50,9 @@ def style(accent: str, density: str) -> None:
         QGroupBox::title {{ left: 10px; color: {a}; padding: 1px 4px; font-weight: 650; }}
         QLabel#brand {{ font-weight: 750; font-size: 23px; color: {a}; }}
         QLabel#eyebrow {{ color: {a}; font-weight: 700; font-size: 11px; }}
+        QLabel#masthead {{ font-family: serif; font-size: 38px; font-weight: 600; }}
+        QLabel#storyTitle {{ font-family: serif; font-size: 30px; }}
+        QLabel#storyBody {{ font-size: 16px; }}
         QLabel#title {{ font-weight: 750; font-size: 25px; }}
         QLabel#section {{ font-weight: 700; font-size: 16px; }}
         QLabel#metric {{ font-weight: 750; font-size: 23px; color: {a}; }}
