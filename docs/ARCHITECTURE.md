@@ -57,7 +57,9 @@ manufacture article bodies or substitute demonstration stories for missing data.
 Node.js is a browser build/development dependency only. No always-on service,
 remote account, cloud synchronization, telemetry or automatic publisher
 collection is introduced. The optional browser shell is supported from a
-checkout; packaging its generated assets is a separate release task.
+checkout, which tracks the generated `web/dist/`, and from the documented
+profile install, which copies it beside the package. The Python distribution
+does not include it.
 
 ## Data and timing
 

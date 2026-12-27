@@ -10,7 +10,7 @@ from typing import Iterable
 import unicodedata
 
 from .config import private_file
-from .domain import Evidence, Exploitation, Observation, Track
+from .domain import Evidence, Exploitation, Observation, Track, publisher_changed
 from .editorial import assess
 from .schema import FTS, MIGRATIONS, SCHEMA_VERSION
 from .security import InputError, citation, one_line
@@ -27,7 +27,9 @@ def _search_token(value: str) -> str:
 
 
 def _all_tokens(content: str, wanted: str) -> int:
-    return int(set(wanted.split()).issubset(_TOKEN.findall(_search_token(content))))
+    found = set(_TOKEN.findall(_search_token(content)))
+    return int(all(term in found or (not term.isdigit() and any(word.startswith(term) for word in found))
+                   for term in wanted.split()))
 
 
 class Database:
@@ -127,6 +129,9 @@ class Database:
                     (SELECT id FROM collection_runs WHERE status='running')""", (started,))
             db.execute("""UPDATE collection_runs SET completed_at=?, status='interrupted'
                 WHERE status='running'""", (started,))
+            # Only a run that collected something consumes its day. Publisher backoff is enforced separately.
+            db.execute("""UPDATE collection_runs SET scheduled_day=NULL
+                WHERE scheduled_day=? AND status IN ('failed','cancelled','interrupted')""", (slot,))
             if slot is not None and db.execute(
                     "SELECT 1 FROM collection_runs WHERE scheduled_day=?", (slot,)).fetchone():
                 return None
@@ -136,9 +141,12 @@ class Database:
                            ((cur.lastrowid, source.id) for source in sources))
             return cur.lastrowid
 
-    def attempted(self, slot: str) -> bool:
+    def attempted(self, slot: str, *, retry_before: str = "") -> bool:
+        """Whether the slot is taken. An unsuccessful attempt last active before retry_before no longer counts."""
         with self.read() as db:
-            return db.execute("SELECT 1 FROM collection_runs WHERE scheduled_day=?", (slot,)).fetchone() is not None
+            return db.execute("""SELECT 1 FROM collection_runs WHERE scheduled_day=? AND NOT
+                (status IN ('failed','cancelled','interrupted','running')
+                 AND coalesce(completed_at, started_at)<?)""", (slot, retry_before)).fetchone() is not None
 
     def start_source(self, run_id: int, source_id: str, started: str) -> None:
         with self.write() as db:
@@ -193,7 +201,7 @@ class Database:
                 and (source.id != "cisa-kev" or obs.exploitation_status != Exploitation.KEV
                      or obs.evidence != Evidence.VERIFIED or obs.cve_ids != (obs.source_record_id,))):
             raise InputError("Evidence policy refused the exploitation designation")
-        old = db.execute("""SELECT o.id, o.event_id, v.id AS version_id, v.digest
+        old = db.execute("""SELECT o.id, o.event_id, v.id AS version_id, v.digest, v.payload
             FROM source_observations o JOIN observation_versions v ON v.observation_id=o.id
             WHERE o.source_id=? AND o.source_record_id=? ORDER BY v.id DESC LIMIT 1""",
                          (obs.source_id, obs.source_record_id)).fetchone()
@@ -212,19 +220,22 @@ class Database:
         db.execute("UPDATE events SET last_seen_at=? WHERE id=?", (at, event_id))
         if old and old["digest"] == digest:
             return False
+        payload = json.dumps(obs.payload(), ensure_ascii=True)
+        revised = old is not None and publisher_changed(json.loads(old["payload"]), json.loads(payload))
         version = db.execute("""INSERT INTO observation_versions(observation_id,digest,collected_at,payload)
-            VALUES(?,?,?,?)""", (obs_id, digest, at, json.dumps(obs.payload(), ensure_ascii=True))).lastrowid
+            VALUES(?,?,?,?)""", (obs_id, digest, at, payload)).lastrowid
         db.execute("INSERT OR IGNORE INTO event_tracks(event_id,track) VALUES(?,?)", (event_id, obs.track))
         db.execute("""INSERT INTO event_revisions(event_id,previous_version_id,version_id,created_at,reason)
             VALUES(?,?,?,?,?)""", (event_id, old["version_id"] if old else None, version, at,
-                                   "Material source revision" if old else "New source observation"))
+                                   "Material source revision" if revised else
+                                   "CZI presentation update" if old else "New source observation"))
         db.executemany("INSERT INTO claims(version_id,statement,evidence,qualifier,citation_url) VALUES(?,?,?,?,?)",
                        ((version, claim.statement, claim.evidence, claim.qualifier, claim.url)
                         for claim in obs.claims if citation(claim.url)))
-        if old:
+        if revised:
             db.execute("UPDATE events SET material_at=? WHERE id=?", (at, event_id))
         self._project(db, event_id)
-        return True
+        return revised or old is None
 
     @staticmethod
     def _project(db, event_id: int) -> None:
@@ -278,7 +289,8 @@ class Database:
         if tokens and self.fts:
             joins = " JOIN findings_fts ON findings_fts.rowid=f.event_id "
             where.append("findings_fts MATCH ?")
-            params.append(" AND ".join('"' + token + '"' for token in tokens))
+            # Words match by prefix. Numbers stay exact so CVE-2026-1234 does not also find CVE-2026-12345.
+            params.append(" AND ".join(f'"{token}"' + ("" if token.isdigit() else "*") for token in tokens))
         elif tokens:
             db.create_function("czi_token_match", 2, _all_tokens, deterministic=True)
             where.append("czi_token_match(f.title || ' ' || f.summary || ' ' || f.identifiers, ?)")

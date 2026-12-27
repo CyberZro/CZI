@@ -30,16 +30,21 @@ are marked on the next collection lease acquisition.
 
 ## Optional browser publication
 
-Build the browser shell from a checkout, then start the read-only loopback
-bridge. Node.js/npm are required for the build, not for native operation.
+Start the read-only loopback bridge. The checkout includes a prebuilt
+`web/dist/`, so running it does not need Node.js.
+
+```sh
+PYTHONPATH=src python3 -m czi web --port 8765
+```
+
+After changing anything under `web/`, rebuild with Node.js/npm and commit the
+new `web/dist/` together with its source.
 
 ```sh
 cd web
 npm ci
 npm run typecheck
 npm run build
-cd ..
-PYTHONPATH=src python3 -m czi web --port 8765
 ```
 
 Open `http://127.0.0.1:8765/`. Stop the server with Ctrl+C. The server reads
@@ -80,19 +85,23 @@ results from a successful build.
 ## Optional desktop installation
 
 Review destinations first. For an upgrade, quit CZI, stop the optional timer,
-take a verified backup and move the prior `czi-app/czi` directory aside.
+take a verified backup and move the prior `czi-app/czi` and `czi-app/web`
+directories aside.
 
 ```sh
 install -d -m 0700 "$HOME/.local/share/czi-app"
 install -d "$HOME/.local/bin" "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 install -d "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 cp -a src/czi "$HOME/.local/share/czi-app/"
+install -d "$HOME/.local/share/czi-app/web"
+cp -a web/dist "$HOME/.local/share/czi-app/web/"
 install -m 0755 packaging/czi "$HOME/.local/bin/czi"
 install -m 0644 packaging/desktop/cyberzro-intelligence.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/"
 install -m 0644 packaging/desktop/cyberzro-intelligence.svg "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/"
 ```
 
-These commands copy source, launcher and icon into the user's profile. The
+These commands copy source, browser edition, launcher and icon into the
+user's profile. Omit the two `web` lines if you do not use `czi web`. The
 launcher uses the system Python in isolated import mode with the installed
 CZI directory added to its import path. The desktop entry requires `czi` on
 the graphical session's PATH. If missing, use `"$HOME/.local/bin/czi"` or
@@ -103,8 +112,10 @@ optional. Always-on-top is a compositor request, not a Wayland guarantee.
 
 Enable application-open scheduling in Settings to opt in. It checks
 periodically and catches up the same day after wake after 09:30 Central.
-A failed scheduled attempt is not retried automatically. Manual refresh
-remains available. A scheduled time is a start target, not a completion
+A day is consumed once a run collects from at least one source. If every
+source fails, or the run is cancelled or interrupted, the open application
+tries that day again after 15 minutes. Publisher backoff still applies.
+Manual refresh remains available. A scheduled time is a start target, not a completion
 guarantee.
 
 The packaged timer is optional and disabled until installed and enabled.
@@ -126,8 +137,12 @@ journalctl --user -u cyberzro-intelligence.service --no-pager -n 30
 
 Expected results are the next Central 09:30 time, the new user timer entry
 and its service outcome after invocation. Enabling the timer can trigger a
-persistent catch-up. Exit 3 means partial collection and a possible partial
-digest. Exit 2 denotes failure or a rejected operation.
+persistent catch-up. The service waits up to a minute for DNS before it
+starts, which covers a catch-up at login before the network is up. Exit 3
+means partial collection and a possible partial digest, and the service
+treats it as success. Exit 2 denotes failure or a rejected operation. The
+service tries again 10 minutes later, at most six times in six hours. Offline
+mode also exits 2, so disable the timer if you intend to stay offline.
 
 ## Collection and archive operations
 

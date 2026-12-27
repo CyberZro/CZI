@@ -1,3 +1,4 @@
+from datetime import timedelta
 import faulthandler
 import importlib.util
 import os
@@ -163,6 +164,32 @@ class DesktopSmoke(unittest.TestCase):
         self.assertEqual(window.current_story_id, selected.id)
         self.assertEqual(window.reader.row["event_id"], selected.id)
         self.assertEqual(window.view, "reader")
+
+    def test_button_text_is_literal_and_section_labels_are_not_clipped(self):
+        from PySide6.QtGui import QKeySequence
+        from czi.ui_findings import button
+        self.assertEqual(button("AT&T & partners").text(), "AT&&T && partners")
+        self.assertEqual(button("AT&T").shortcut(), QKeySequence())
+        window = self.window(Preferences(offline=True))
+        for name, control in window.beat_buttons.items():
+            with self.subTest(section=str(name)):
+                self.assertGreaterEqual(control.width(), control.sizeHint().width())
+
+    def test_app_schedule_retries_a_failed_slot_after_a_pause(self):
+        with patch("czi.ui.due_day", return_value=local_day(now_utc())):
+            window = self.window(Preferences(schedule=True))
+            with patch.object(window, "start_collection") as start:
+                window.tick()
+                start.assert_called_once_with("app")
+                cisa = BY_ID["cisa-kev"]
+                day = str(local_day(now_utc()))
+                for minutes, expected in ((1, 0), (20, 1)):
+                    start.reset_mock()
+                    at = stamp(now_utc() - timedelta(minutes=minutes))
+                    run = self.db.new_run("app", day, day, at, (cisa,))
+                    self.db.finish_run(run, "failed", at)
+                    window.tick()
+                    self.assertEqual(start.call_count, expected, f"{minutes} minutes after a failure")
 
     def test_worker_cancel_and_join_without_network(self):
         faulthandler.dump_traceback_later(12)

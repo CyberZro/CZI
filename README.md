@@ -13,14 +13,11 @@ verification, and a collection digest is not a technical investigation.
 PYTHONPATH=src python3 -m czi
 ```
 
-**Build and open the optional browser edition** with Node.js and npm available.
-The browser server is read-only and binds only to `127.0.0.1`.
+**Open the optional browser edition.** The browser server is read-only and binds
+only to `127.0.0.1`. A prebuilt `web/dist/` is included. Node.js and npm are needed
+only to rebuild it after changing `web/`.
 
 ```sh
-cd web
-npm ci
-npm run build
-cd ..
 PYTHONPATH=src python3 -m czi web
 ```
 

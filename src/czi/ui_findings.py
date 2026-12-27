@@ -23,8 +23,13 @@ def scroll(widget: QWidget) -> QScrollArea:
     return area
 
 
+def literal(text: str) -> str:
+    """Qt buttons treat a single & as a shortcut marker, which would drop it from headlines and section names."""
+    return text.replace("&", "&&")
+
+
 def button(text, callback=None, *, primary=False) -> QPushButton:
-    result = QPushButton(text)
+    result = QPushButton(literal(text))
     result.setCursor(Qt.CursorShape.PointingHandCursor)
     result.setAutoDefault(False)
     result.setSizePolicy(QSizePolicy.Policy.Expanding if text else QSizePolicy.Policy.Minimum,

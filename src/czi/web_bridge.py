@@ -174,11 +174,17 @@ class CziRequestHandler(BaseHTTPRequestHandler):
         self.reject_mutation()
 
 
+def default_static_dir(module: Path = Path(__file__)) -> Path:
+    """web/dist beside the installed package, or at the root of a checkout."""
+    package = module.resolve().parent
+    installed, checkout = (base / "web" / "dist" for base in (package.parent, package.parents[1]))
+    return installed if (installed / "index.html").is_file() else checkout
+
+
 def make_server(store, weights=(5, 3, 2), static_dir: Path | None = None, port: int = 0) -> CziHTTPServer:
     if not 0 <= port <= MAX_PORT:
         raise ValueError("CZI web port must be between 0 and 65535")
-    root = Path(__file__).resolve().parents[2] / "web" / "dist"
-    return CziHTTPServer(("127.0.0.1", port), store, weights, (static_dir or root))
+    return CziHTTPServer(("127.0.0.1", port), store, weights, static_dir or default_static_dir())
 
 
 def run_web(store, prefs, port: int = 8765):

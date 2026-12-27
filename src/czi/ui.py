@@ -21,13 +21,15 @@ from .reports import archive, export_report, import_report, revision, shortlist,
 from .sources import SOURCES, enabled_sources
 from .timekeeping import CENTRAL, civil_start, display, due_day, iso_day, local_day, now_utc, parse, stamp
 from .ui_covers import EditorialCover
-from .ui_findings import FindingsPage, SearchOverlay, StoryIndexItem, button, scroll, wrapped
+from .ui_findings import FindingsPage, SearchOverlay, StoryIndexItem, button, literal, scroll, wrapped
 from .ui_reader import StoryReader
 from .ui_theme import icon, label, style
 
 
 NAV = ("Front Page", "Breaking", "Daily Brief", *Track, "Live Wire", "Deep Analysis",
        "Saved Reading List", "Report Archive", "Source Health", "Settings")
+
+RETRY_AFTER = timedelta(minutes=15)
 
 
 def clear(layout):
@@ -642,7 +644,6 @@ class MainWindow(QMainWindow):
         self.beat_layout.addStretch(1)
         self.beat_layout.addWidget(button("DEEP ARCHIVE", lambda: self.navigate("Report Archive")))
         self.beat_layout.addWidget(button("SETTINGS", lambda: self.navigate("Settings")))
-        beat_frame.setMinimumWidth(beat_layout.sizeHint().width())
         self.beat_scroll = QScrollArea()
         self.beat_scroll.setObjectName("beatScroll")
         self.beat_scroll.setWidgetResizable(True)
@@ -731,7 +732,7 @@ class MainWindow(QMainWindow):
             self.ticker.hide()
             return
         story = self.edition.breaking[0]
-        self.ticker_button.setText(wrapped(story.title, 100))
+        self.ticker_button.setText(literal(wrapped(story.title, 100)))
         self.ticker_button.setProperty("storyId", story.id)
         self.ticker_button.setAccessibleName(story.title)
         self.ticker_time.setText(relative_time(story.relevance_at))
@@ -930,7 +931,7 @@ class MainWindow(QMainWindow):
                     self.update_compact()
             if self.prefs.schedule and not self.prefs.offline and not self.thread and self.active_ids():
                 today = due_day(now_utc())
-                if today and not self.store.attempted(str(today)):
+                if today and not self.store.attempted(str(today), retry_before=stamp(now_utc() - RETRY_AFTER)):
                     self.start_collection("app")
         except (sqlite3.Error, OSError):
             self.message("The collection desk could not read the local database")

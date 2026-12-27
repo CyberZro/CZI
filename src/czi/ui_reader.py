@@ -96,7 +96,7 @@ class StoryReader(QWidget):
         self.body = label("", "deck", wrap=True)
         self.body.setAccessibleName("Publisher source synopsis")
         self.article_layout.addWidget(self.body)
-        self.body_note = label("CZI preserves the collected synopsis; it has not fetched or republished the full article.",
+        self.body_note = label("CZI preserves the collected source synopsis; it has not fetched or republished the full article.",
                                "caption", wrap=True)
         self.article_layout.addWidget(self.body_note)
 

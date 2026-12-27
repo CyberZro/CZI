@@ -364,11 +364,89 @@ class Storage(unittest.TestCase):
         first, calls = self.fetch(FetchError("rate", "Fixture quota exceeded", status=429, retry_at=retry), trigger="app")
         self.assertEqual(first.status, "failed")
         self.assertEqual(len(calls), 1)
-        skipped, calls = self.fetch(trigger="timer")
-        self.assertEqual((skipped.status, calls), ("scheduled slot already attempted", []))
+        # A failed slot may be tried again, but publisher backoff still blocks the request itself.
+        again, calls = self.fetch(trigger="timer")
+        self.assertEqual((again.status, calls), ("failed", []))
         next_, calls = self.fetch()
         self.assertEqual((next_.status, calls), ("failed", []))
         self.assertEqual(next_.sources[0][-1], "Publisher backoff is still active")
+
+    def test_failed_slot_recovers_and_successful_slot_stays_consumed(self):
+        slot = str(DAY)
+        offline = FetchError("network", "Fixture network is not up yet")
+        first, calls = self.fetch(offline, trigger="timer")
+        self.assertEqual((first.status, len(calls)), ("failed", 1))
+        self.assertTrue(self.db.attempted(slot))
+        self.assertTrue(self.db.attempted(slot, retry_before=stamp(NOW - timedelta(minutes=15))))
+        self.assertFalse(self.db.attempted(slot, retry_before=stamp(NOW + timedelta(seconds=1))))
+        second, calls = self.fetch(Response(200, payload()), trigger="timer")
+        self.assertEqual((second.status, len(calls)), ("complete", 1))
+        third, calls = self.fetch(trigger="timer")
+        self.assertEqual((third.status, calls), ("scheduled slot already attempted", []))
+        self.assertTrue(self.db.attempted(slot, retry_before=stamp(NOW + timedelta(days=1))))
+        with self.db.read() as db:
+            rows = [tuple(row) for row in db.execute(
+                "SELECT status, scheduled_day FROM collection_runs ORDER BY id")]
+        self.assertEqual(rows, [("failed", None), ("complete", slot)])
+
+    def test_crashed_run_does_not_hold_the_app_slot_all_day(self):
+        self.db.new_run("app", str(DAY), str(DAY), AT, (KEV,))
+        self.assertTrue(self.db.attempted(str(DAY), retry_before=stamp(NOW - timedelta(minutes=15))))
+        self.assertFalse(self.db.attempted(str(DAY), retry_before=stamp(NOW + timedelta(minutes=15))))
+        resumed, _ = self.fetch(Response(200, payload()), trigger="app")
+        self.assertEqual(resumed.status, "complete")
+
+    def test_app_wording_change_is_versioned_but_is_not_a_publisher_revision(self):
+        self.fetch(Response(200, payload(day="2026-07-01")))
+        event = self.db.list_findings()[0]["event_id"]
+        original = adapters.kev
+
+        def reworded(*args):
+            batch = original(*args)
+            return adapters.Batch(tuple(replace(
+                obs, confidence="Reworded by a CZI update.", subtrack="Renamed subtrack",
+                claims=(replace(obs.claims[0], statement="Reworded claim."),),
+                metadata={**{k: v for k, v in obs.metadata.items() if k != "Product"},
+                          "Product name": obs.metadata["Product"], "Vulnerability mechanism": "Reworded."},
+            ) for obs in batch.observations))
+
+        with patch.object(adapters, "kev", reworded):
+            run, _ = self.fetch(Response(200, payload(day="2026-07-01")))
+        item = self.db.detail(event)
+        self.assertIsNone(item["material_at"])
+        self.assertEqual(item["relevance_basis"], "Catalog date (day precision)")
+        self.assertEqual([r["reason"] for r in item["revisions"]],
+                         ["CZI presentation update", "New source observation"])
+        self.assertEqual(item["observation"]["confidence"], "Reworded by a CZI update.")
+        with self.db.read() as db:
+            counts = tuple(db.execute("SELECT found, changed FROM source_runs WHERE run_id=?", (run.run_id,)).fetchone())
+        self.assertEqual(counts, (1, 0))
+        with patch.object(adapters, "kev", reworded):
+            self.fetch(Response(200, payload("Publisher edit", day="2026-07-01")))
+        item = self.db.detail(event)
+        self.assertTrue(item["material_at"])
+        self.assertEqual(item["revisions"][0]["reason"], "Material source revision")
+
+    def test_publisher_metadata_edit_is_material(self):
+        self.fetch(Response(200, payload()))
+        changed = payload().replace(b'"knownRansomwareCampaignUse": "Unknown"',
+                                    b'"knownRansomwareCampaignUse": "Known"')
+        self.assertNotEqual(changed, payload())
+        self.fetch(Response(200, changed))
+        self.assertTrue(self.db.list_findings()[0]["material_at"])
+
+    def test_word_prefix_search_keeps_identifiers_exact(self):
+        self.fetch(Response(200, payload("Acme ransomware vulnerability")))
+        plain = Database(self.home / "plain.sqlite3", fts=False)
+        run = plain.new_run("manual", None, str(DAY), AT, (KEV,))
+        plain.start_source(run, KEV.id, AT)
+        plain.finish_source(run, KEV, AT, adapters.kev(
+            KEV, payload("Acme ransomware vulnerability"), NOW).observations, "ok")
+        for name, db in (("fts", self.db), ("fallback", plain)):
+            for text, expected in (("ransom", 1), ("RANSOM acm", 1), ("CVE-2026-1234", 1), ("CVE-2026-123", 0),
+                                   ("somware", 0), ("ransom missing", 0)):
+                with self.subTest(engine=name, text=text):
+                    self.assertEqual(len(db.list_findings(text=text)), expected)
 
     def test_report_import_original_correction_backup_no_clobber(self):
         src = self.home / "fixture.md"

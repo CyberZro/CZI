@@ -1,10 +1,19 @@
 [Unit]
 Description=CyberZro Intelligence public-source collection
-ConditionPathIsExecutable=%h/.local/bin/czi
+ConditionFileIsExecutable=%h/.local/bin/czi
+# With Restart= below: at most six attempts per missed or failed day.
+StartLimitIntervalSec=6h
+StartLimitBurst=6
 
 [Service]
 Type=oneshot
+# User units cannot order after the system's network-online.target, so wait up to a minute for DNS.
+ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 15 ]; do getent ahosts raw.githubusercontent.com >/dev/null && exit 0; i=$$((i+1)); sleep 4; done; exit 1'
 ExecStart=%h/.local/bin/czi refresh --scheduled
-TimeoutStartSec=180
+TimeoutStartSec=240
+# Exit 3 is a partial collection: some sources succeeded and the day is recorded.
+SuccessExitStatus=3
+Restart=on-failure
+RestartSec=10min
 UMask=0077
 NoNewPrivileges=yes

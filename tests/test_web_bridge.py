@@ -12,7 +12,7 @@ from czi.newsroom import story_payload
 from czi.sources import BY_ID
 from czi.store import Database
 from czi.timekeeping import stamp
-from czi.web_bridge import make_server
+from czi.web_bridge import default_static_dir, make_server
 from test_core import NOW, paths_at, payload
 
 
@@ -42,6 +42,19 @@ class WebBridgeTests(unittest.TestCase):
         self.addCleanup(self.thread.join, 2)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
+
+    def test_default_static_dir_covers_checkout_and_installed_layouts(self):
+        root = Path(self.tmp.name)
+        for name, module, assets in (("checkout", "src/czi/web_bridge.py", "web/dist"),
+                                     ("installed", "czi-app/czi/web_bridge.py", "czi-app/web/dist")):
+            with self.subTest(layout=name):
+                base = root / name
+                (base / module).parent.mkdir(parents=True)
+                self.assertFalse((default_static_dir(base / module) / "index.html").exists())
+                (base / assets).mkdir(parents=True)
+                (base / assets / "index.html").write_text("CZI", encoding="utf-8")
+                self.assertEqual(default_static_dir(base / module), (base / assets).resolve())
+        self.assertTrue((default_static_dir() / "index.html").is_file(), "The checkout ships a prebuilt web/dist")
 
     def request(self, method, path, *, host=None, origin=None):
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)

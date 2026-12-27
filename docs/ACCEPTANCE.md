@@ -1,5 +1,26 @@
 # CyberZro Intelligence 0.1.0 acceptance
 
+## Native edition verification — Dec 27, 2026
+
+This supersedes the native-rendering statements in the Dec 11 section below. That
+handoff skipped its native tests, and its native window did not launch: `ui.py`
+raised `NameError` while building the section bar. The fix and regression tests
+are in this revision.
+
+Observed in a Linux container with PySide6 6.12.1 and Qt offscreen: **44 tests
+run, 44 passed, 0 skipped** on Python 3.13.18 and 3.14.6. The browser production
+build reproduced the tracked `web/dist/` byte for byte, and `npm audit` reported
+no known vulnerabilities.
+
+```sh
+QT_QPA_PLATFORM=offscreen PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+```
+
+Not verified: live publisher collection, a running `systemd --user` timer (unit
+syntax only), and a physical KDE Plasma session on Wayland or X11. Known issue:
+long headlines on the native Front Page are cut off at the column edge. The story
+reader and the browser edition show them in full.
+
 ## Current editorial-redesign status — VERIFIED WITH LISTED LIMITS
 
 **Dec 11, 2026, managed verification sandbox.** The React browser publication,
