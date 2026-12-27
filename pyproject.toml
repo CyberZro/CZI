@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "cyberzro-intelligence"
 version = "0.1.0"
-description = "CyberZro Intelligence (CZI), a local-first native intelligence workstation"
+description = "CyberZro Intelligence (CZI), a local-first cybersecurity and AI-security publication"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["PySide6-Essentials>=6.8,<7"]

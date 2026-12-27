@@ -19,14 +19,63 @@ only the Python standard library. Use the official Arch
 [pyside6 package](https://archlinux.org/packages/extra/x86_64/pyside6/)
 if needed. Follow normal Garuda upgrade practice for system package changes
 and do not perform a partial Arch upgrade. The portable Python distribution
-instead declares PySide6 Essentials and the setuptools build backend. No
-browser engine, GPU or server is required.
+instead declares PySide6 Essentials and the setuptools build backend. The
+native publication requires no browser engine, GPU or server.
 
-Run `PYTHONPATH=src python -m czi` from the repository root to open the
-dashboard. It creates owner-only local CZI data and an initial SQLite schema.
+Run `PYTHONPATH=src python3 -m czi` from the repository root to open the
+Front Page. It creates owner-only local CZI data and an initial SQLite schema.
 Click **Refresh sources** to start the worker. Closing during a run requests
 cancellation. Completed source transactions are retained. Interrupted runs
 are marked on the next collection lease acquisition.
+
+## Optional browser publication
+
+Build the browser shell from a checkout, then start the read-only loopback
+bridge. Node.js/npm are required for the build, not for native operation.
+
+```sh
+cd web
+npm ci
+npm run typecheck
+npm run build
+cd ..
+PYTHONPATH=src python3 -m czi web --port 8765
+```
+
+Open `http://127.0.0.1:8765/`. Stop the server with Ctrl+C. The server reads
+the same XDG SQLite database as the native application; it does not refresh
+publishers, expose native private notes, or accept writes. A missing `web/dist/`
+is an explicit startup error, not a reason to fetch or generate source stories.
+
+For interface development, keep the bridge running and execute `npm run dev`
+from `web/`. Open `http://127.0.0.1:5173/`. The Vite proxy rewrites API request
+Host headers to the bridge port. `npm run preview` serves a built interface at
+`http://127.0.0.1:4173/`, but the production `czi web` server remains the
+required API endpoint; preview proxying is not configured.
+
+The production browser registers a shell service worker. API responses are
+always network reads and are never service-worker cached. A successful edition
+is separately cached for offline recovery. Browser saved/read/theme state uses
+browser-local storage and is not synchronized with native notes or review state.
+
+## Verification commands
+
+These commands are release checks, not a record that they have passed. Run them
+from the checkout after installing the relevant dependencies. Collection tests
+use fixtures and do not contact publishers.
+
+```sh
+PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen PYTHONPATH=src python3 -B -m unittest discover -s tests -p test_ui.py -v
+npm --prefix web run typecheck
+npm --prefix web run build
+```
+
+Visual verification remains a separate gate: inspect the front page and an open
+reader at 1440×900, 1920×1080 and 390×844 in both themes; probe console/page
+errors, internal assets, broken images, horizontal overflow, reader measure,
+navigation, search, saved reading and offline/error behavior. Do not infer these
+results from a successful build.
 
 ## Optional desktop installation
 

@@ -25,7 +25,9 @@ def _parser():
     parser = argparse.ArgumentParser(prog="czi", description=f"{NAME} (CZI)")
     parser.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     subs = parser.add_subparsers(dest="command")
-    subs.add_parser("gui", help="Open the native dashboard (default)")
+    subs.add_parser("gui", help="Open the native Front Page (default)")
+    web = subs.add_parser("web", help="Serve the read-only browser edition on loopback")
+    web.add_argument("--port", type=int, default=8765, help="Loopback HTTP port (default: 8765)")
     fetch = subs.add_parser("refresh", help="Collect configured public sources")
     fetch.add_argument("--scheduled", action="store_true", help="Use the most recent scheduled 09:30 Central slot")
     subs.add_parser("status", help="Show last collection and source health as JSON")
@@ -69,6 +71,9 @@ def main(argv=None) -> int:
                 print("CZI desktop requires PySide6. See docs/OPERATION.md.", file=sys.stderr)
                 return 2
             return run(paths, store, Preferences.load(paths.prefs))
+        if action == "web":
+            from .web_bridge import run_web
+            return run_web(store, Preferences.load(paths.prefs), args.port)
         if action == "refresh":
             prefs = Preferences.load(paths.prefs)
             result = refresh(paths, store, prefs, trigger="timer" if args.scheduled else "manual")

@@ -19,7 +19,7 @@ from czi.timekeeping import local_day, now_utc, stamp
 QT = importlib.util.find_spec("PySide6") is not None and os.environ.get("QT_QPA_PLATFORM") == "offscreen"
 
 if QT:
-    from PySide6.QtCore import Qt, qVersion
+    from PySide6.QtCore import qVersion
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     from czi.ui import MainWindow, NAV
@@ -49,25 +49,7 @@ class DesktopSmoke(unittest.TestCase):
         print(f"\nCZI offscreen Qt {qVersion()} | show/process {((perf_counter()-start)*1000):.0f} ms including 50 ms wait")
         return window
 
-    def test_offline_launch_navigation_and_window_state(self):
-        with patch("czi.ui.refresh", side_effect=AssertionError("Offline UI made a collection request")):
-            main = self.window(Preferences(offline=True, schedule=True))
-            main.tick()
-            self.assertFalse(main.refresh_button.isEnabled())
-            self.assertEqual(main.nav.count(), 16)
-            self.assertIn("Offline mode", main.state_text.text())
-            self.assertTrue(main.dashboard.alert.isHidden())
-            for view in NAV:
-                main.navigate(view)
-                self.assertEqual(main.view, view)
-                self.assertNotIn("Local view could not", main.statusBar().currentMessage())
-            main.show_compact()
-            self.assertTrue(main.compact.isVisible())
-            self.assertIn("0 recent KEV", main.compact_summary.text())
-            main.close()
-            self.assertTrue(Preferences.load(self.paths.prefs).geometry)
-
-    def test_real_persisted_data_flow_notes_search_archive_and_plain_text(self):
+    def collect_one(self):
         from test_core import payload
         moment = now_utc()
         now, day = stamp(moment), local_day(moment)
@@ -77,29 +59,110 @@ class DesktopSmoke(unittest.TestCase):
         record = kev(cisa, payload(day=str(day)), moment).observations[0]
         self.db.finish_source(run, cisa, now, (record,), "ok")
         self.db.finish_run(run, "complete", now)
+        return self.db.list_findings()[0]["event_id"]
+
+    def test_offline_launch_navigation_and_window_state(self):
+        with patch("czi.ui.refresh", side_effect=AssertionError("Offline UI made a collection request")):
+            main = self.window(Preferences(offline=True, schedule=True))
+            main.tick()
+            self.assertFalse(main.refresh_button.isEnabled())
+            self.assertEqual(len(main.beat_buttons), 2 + len(Track) + 2)
+            self.assertIn("OFFLINE EDITION", main.state_text.text())
+            self.assertIs(main.stack.currentWidget(), main.front_scroll)
+            self.assertTrue(main.ticker.isHidden())
+            self.assertIsNone(main.edition.lead)
+            for view in NAV:
+                main.navigate(view)
+                self.assertEqual(main.view, view)
+                self.assertNotIn("This edition could not", main.statusBar().currentMessage())
+            main.navigate("Saved Reading List")
+            self.assertEqual(main.findings.rows, [])
+            self.assertIn("NO MATCHING DISPATCHES", main.findings.results.text())
+            main.show_compact()
+            self.assertTrue(main.compact.isVisible())
+            self.assertIn("0 recent KEV designations", main.compact_summary.text())
+            main.toggle_theme()
+            self.assertEqual(main.prefs.theme, "light")
+            main.close()
+            self.assertTrue(Preferences.load(self.paths.prefs).geometry)
+
+    def test_real_persisted_data_flow_reader_notes_search_archive_and_plain_text(self):
+        from test_core import payload
+        event_id = self.collect_one()
+        moment = now_utc()
+        day = local_day(moment)
         text = self.paths.data / "import.md"
         text.write_text("# Original\n<img src=file:///secret>\n" + "A long fixture line\n" * 12000, encoding="utf-8")
-        version = import_report(self.db, text, day, "GUI fixture", "markdown", now)
+        version = import_report(self.db, text, day, "GUI fixture", "markdown", stamp(moment))
 
         window = self.window(Preferences(offline=True))
-        self.assertFalse(window.dashboard.alert.isHidden())
+        self.assertIsNotNone(window.edition.lead)
+        self.assertEqual(window.edition.lead.id, event_id)
+        self.assertFalse(window.ticker.isHidden())
         window.navigate(Track.OFFENSIVE)
-        self.assertEqual(window.findings.model.rowCount(), 1)
-        self.assertIn("CVE-", window.findings.detail.heading.text())
-        window.findings.detail.note.setPlainText("Kept offline")
-        window.findings.detail.saved.setChecked(True)
-        window.findings.detail.review.setCurrentText("Reviewed")
-        window.findings.detail.save.click()
-        window.navigate("Saved Intelligence")
-        self.assertEqual(window.findings.model.rowCount(), 1)
-        self.assertEqual(window.findings.detail.note.toPlainText(), "Kept offline")
-        window.findings.search.setText("nonexistent identifier")
-        QTest.qWait(210)
-        self.assertEqual(window.findings.model.rowCount(), 0)
+        self.assertEqual(len(window.findings.rows), 1)
+        self.assertNotIn("Dashboard", window.findings.title.text())
+        window.open_item(event_id)
+        self.assertIs(window.stack.currentWidget(), window.reader)
+        self.assertIn("CVE-", window.reader.heading.text())
+        self.assertIn("source synopsis", window.reader.body_note.text().lower())
+        self.assertEqual(window.reader.progress.accessibleName(), "Reading progress")
+        window.reader.note.setPlainText("Kept offline")
+        window.reader.saved.setChecked(True)
+        window.reader.review.setCurrentText("Reviewed")
+        window.reader.save.click()
+        self.assertEqual(self.db.detail(event_id)["note"], "Kept offline")
+        window.back_to_edition()
+        window.navigate("Saved Reading List")
+        self.assertEqual(len(window.findings.rows), 1)
+        window.open_item(event_id)
+        self.assertEqual(window.reader.note.toPlainText(), "Kept offline")
+        self.assertTrue(window.reader.saved.isChecked())
+
+        window.focus_search()
+        self.assertTrue(window.search_overlay.isVisible())
+        window.search_overlay.search.setText("nonexistent identifier")
+        QTest.qWait(180)
+        self.assertEqual(window.search_overlay.rows, [])
+        window.search_overlay.search.setText("CVE-2026")
+        QTest.qWait(180)
+        self.assertEqual(len(window.search_overlay.rows), 1)
+        window.search_overlay.list.setCurrentRow(0)
+        window.search_overlay.open_current()
+        self.assertEqual(window.view, "reader")
+        self.assertEqual(window.current_story_id, event_id)
+        window.escape()
+        self.assertNotEqual(window.view, "reader")
+
         window.navigate("Report Archive")
         self.assertEqual(window.archive.revision_id, version)
         self.assertIn("<img src=file:///secret>", window.archive.body.toPlainText())
         self.assertTrue(window.archive.body.isReadOnly())
+
+    def test_continue_reading_wraps_real_headlines_and_rejects_missing_story(self):
+        from test_core import payload
+        moment = now_utc()
+        now, day = stamp(moment), local_day(moment)
+        cisa = BY_ID["cisa-kev"]
+        run = self.db.new_run("manual", None, str(day), now, (cisa,))
+        self.db.start_source(run, cisa.id, now)
+        records = tuple(
+            kev(cisa, payload(day=str(day), number=7300 + index,
+                              title="A deliberately long source headline for the native continue-reading layout "
+                                   + str(index)), moment).observations[0]
+            for index in range(2)
+        )
+        self.db.finish_source(run, cisa, now, records, "ok")
+        self.db.finish_run(run, "complete", now)
+        window = self.window(Preferences(offline=True))
+        selected = window.edition.stories[0]
+        window.open_item(selected.id)
+        self.assertTrue(window.reader.next_stories)
+        self.assertGreater(window.reader.continue_layout.count(), 0)
+        window.open_item(99999999)
+        self.assertEqual(window.current_story_id, selected.id)
+        self.assertEqual(window.reader.row["event_id"], selected.id)
+        self.assertEqual(window.view, "reader")
 
     def test_worker_cancel_and_join_without_network(self):
         faulthandler.dump_traceback_later(12)

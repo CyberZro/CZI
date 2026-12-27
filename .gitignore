@@ -9,3 +9,9 @@ dist/
 *.sqlite3-*
 .coverage
 .env
+node_modules/
+test-results/
+playwright-report/
+.musepool/
+# The browser edition ships prebuilt so running it needs no Node.js.
+!web/dist/

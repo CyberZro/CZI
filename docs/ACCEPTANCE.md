@@ -1,11 +1,162 @@
 # CyberZro Intelligence 0.1.0 acceptance
 
-This is the implemented and tested baseline, not a production-readiness
+## Current editorial-redesign status — VERIFIED WITH LISTED LIMITS
+
+**Dec 11, 2026, managed verification sandbox.** The React browser publication,
+its production build and the Python backend/fixture suite passed the final gates
+recorded below. This is a development-handoff result, not a production-readiness
+or WCAG-conformance declaration. The native broadsheet's current rendering was
+not exercised because PySide6 was unavailable; its four native smoke tests were
+skipped. No publisher collection, target-workstation validation or public
+deployment was performed.
+
+Final environment: Node v20.20.2, npm 11.19.0, Python 3.12.12,
+SQLite 3.40.1 with FTS5, Chromium and Python Playwright. Browser verification
+used the read-only fixture bridge at `http://127.0.0.1:8765/` and the actual
+production bundle. Axe-core existed only in the isolated verification runtime;
+it is not a product dependency.
+
+### Browser fixture provenance
+
+The browser edition contained 12 records generated through the real CISA KEV
+adapter and storage transaction path. They were verification fixtures, not
+current cybersecurity reporting. Fixture source text was treated as untrusted
+content. No live publisher success, independent technical verification or
+operational detection is asserted.
+
+### Final commands and observed results
+
+The Python suite ran from the checkout root:
+
+```sh
+PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+```
+
+Observed result: **36 tests run; 32 passed; 4 skipped; OK**. All four skips were
+native desktop smoke tests caused by unavailable PySide6. This result includes
+backend, newsroom, bridge and other non-native tests; it is not current native
+UI rendering verification.
+
+The final browser build ran from the isolated runtime containing the final
+source and lockfile. `npm run build` executes `tsc --noEmit && vite build`:
+
+```sh
+npm run build
+```
+
+Observed result:
+
+```text
+✓ 42 modules transformed.
+dist/index.html                   0.95 kB │ gzip:  0.51 kB
+dist/assets/index-7bEHWZ4G.css   58.59 kB │ gzip: 11.13 kB
+dist/assets/index-BQ51wKVK.js   290.11 kB │ gzip: 89.65 kB
+✓ built in 1.08s
+```
+
+The isolated verification runtime then ran its interaction, visual and
+accessibility audit entry points with Python. The interaction report contains
+**138 checks: 138 passed, 0 failed**. Coverage included masthead/beat navigation,
+conditional Breaking Wire, story selection, keyboard search and navigation,
+source-attributed reader routes, immutable revisions, save/share/citation
+controls, reading progress, next-story navigation, saved reading, both themes,
+reduced motion, sparse and empty editions, long headlines, broken images,
+unavailable canvas recovery, the publication error boundary, loading/error
+states, read-only Sync and blocked browser storage.
+
+Dedicated final scenarios also verified:
+
+- A genuine browser-offline reload controlled by the service worker restored
+  one cached frontispiece with cache disclosure. Restoring the network and using
+  manual Sync recovered the edition. The deliberate offline `/api/edition`
+  failure was expected and was not service-worker cached.
+- A delayed response for story 11 could not replace the active story 12 headline
+  or immutable revision digests.
+- Unsupported `czi.edition.v0` and `czi.story.v0` payloads produced explicit
+  schema errors. Retrying valid responses restored the front page and reader;
+  the story's source synopsis remained available during detail failure.
+- Rendered standalone controls met the measured 32 px desktop and 44 px narrow
+  layout minima. Field controls remained 48 px high. No horizontal overflow was
+  introduced.
+- At 390 px with reduced motion, the ticker showed exactly one complete urgent
+  filing in a measured 45 px-high region rather than animating or compressing
+  every urgent item. The Breaking Wire desk remains the route to the full set.
+
+Deliberately induced 404, 503, offline, broken-image and error-boundary events
+were classified separately from regressions. No unexpected page errors were
+reported by the final interaction suite.
+
+### Final viewport, canvas and performance measurements
+
+| Case | Document width | Effective DPR | Canvas backing store | Allocated pixels | Animation-only FPS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1440×900, requested DPR 1 | 1440 | 1.00 | 1440×854 | 1,229,760 | 57.1 |
+| 1920×1080, requested DPR 1 | 1920 | 1.00 | 1800×961 | 1,729,800 | 57.0 |
+| 390×844, requested DPR 1 | 390 | 1.00 | 390×279 | 108,810 | 62.2 |
+| 768×1024, requested DPR 1 | 768 | 1.00 | 768×352 | 270,336 | 61.1 |
+| 1440×900, requested DPR 3 | 1440 | 1.40 | 2011×1193 | 2,399,123 | 57.8 |
+
+All five final cases reported no horizontal overflow, console errors, page
+errors, HTTP error responses or request failures. Every case remained at or
+below the DPR 2 ceiling and the 2,400,000-pixel backing-store cap. FPS values
+are animation-counter samples from this host, not guaranteed or cross-device
+performance results.
+
+Final screenshots were directly inspected for the dark and light front pages,
+reader, 390/768 px layouts, sparse edition, long headlines, broken-image cover,
+reduced-motion mobile ticker, empty edition, error state and cached-offline
+state. The reader capture began at the top; long headlines wrapped without
+horizontal clipping; sparse selection and explicit recovery states remained
+visible.
+
+### Automated accessibility result and limits
+
+Seven scenarios—dark front, light front, dark desktop reader, dark mobile front,
+dark mobile long-headline reader, search dialog and empty edition—reported
+**zero automated axe violations**. Axe marked color-contrast review incomplete
+for respectively 48, 48, 5, 48, 5, 55 and 0 nodes. These incomplete items are
+not counted as violations, but they prevent a claim of complete automated
+contrast review or full WCAG certification. Canvas and deterministic cover views
+received direct visual inspection.
+
+Actual OS-level hidden-tab switching was not produced in headless or Xvfb
+Chromium. The visibility handler was exercised with a controlled synthetic
+`visibilitychange`; real background-tab lifecycle behavior remains unverified.
+Offscreen intersection pausing, cleanup, reduced-motion static rendering and
+canvas-unavailable fallback were covered by the browser checks.
+
+### Current Python fixture benchmarks
+
+| Measured case | Result |
+| --- | ---: |
+| Fresh fixture migration | 3.6 ms |
+| Ingest 20,000 fixture events into SQLite | 3.60 s |
+| Exact identifier search, median fixture query | 0.80 ms |
+| Fixture database after ingest | 62,447,616 bytes |
+
+These are development-host fixture timings. They do not measure live network
+throughput, native rendering, target-workstation startup or production load.
+
+### Remaining release gates
+
+1. Install PySide6 Essentials and run the native broadsheet on the target
+   workstation, including physical display scaling, keyboard navigation,
+   Wayland/X11 behavior, native dialogs and source-refresh cancellation.
+2. Exercise genuine OS-level foreground/background tab switching and confirm
+   animation suspension and recovery on the intended browsers.
+3. Complete manual accessibility review, including the axe-incomplete contrast
+   nodes and any canvas-specific assistive-technology requirements.
+4. Run authorized live source collection separately; fixture success does not
+   establish publisher availability, feed correctness or current reporting.
+
+## Historical baseline
+
+This was the implemented and tested baseline, not a production-readiness
 declaration. The supplied repository had only a README. No previous
 prototype, historical archive, target workstation or official art was in
 scope to inspect, import or modify.
 
-## Coverage matrix
+### Coverage matrix (pre-redesign)
 
 | Handoff area | Status | Evidence and limits |
 | --- | --- | --- |
@@ -23,7 +174,7 @@ scope to inspect, import or modify.
 | Optional LLM, private Pages and Plasma QML widget | PROPOSED/deferred | Architectural boundaries only. No inference network, Page synchronization or plasmoid shipped. Compact mode is a native Qt window. |
 | Final hardening and rollback | TESTED within fixture scope | Triple pass described in [security review](SECURITY.md). [Operations](OPERATION.md) documents install, restore and removal. Target installation, notification behavior and full performance/recovery exercises are release gates. |
 
-## Recorded verification
+### Recorded verification (pre-redesign)
 
 Run from the checkout root. Commands do not activate collection or contact
 publishers. The second command requires PySide6 and a usable Qt offscreen
@@ -57,8 +208,8 @@ measure rendering latency in isolation.
 ## Target workstation go/no-go
 
 1. Confirm the installed Python, SQLite, Qt and Plasma versions on Garuda.
-   Start the checkout offline and inspect dashboard, compact mode, keyboard
-   navigation, Wayland, and X11 if used.
+   Start the checkout offline and inspect the broadsheet Front Page, compact
+   mode, keyboard navigation, Wayland, and X11 if used.
 2. Run an authorized live refresh with normal routing and verify each
    published source in Source Health. Confirm the expected publisher
    throttles and a partial run without erasing the prior complete digest.

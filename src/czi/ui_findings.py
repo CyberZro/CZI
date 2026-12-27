@@ -1,275 +1,106 @@
+"""Ruled editorial story indexes and keyboard-first native search."""
 from datetime import timedelta
-import json
 import sqlite3
+import textwrap
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, QTimer, QUrl
-from PySide6.QtGui import QColor, QDesktopServices, QFontDatabase
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QGroupBox, QHBoxLayout, QHeaderView,
-    QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea, QSizePolicy, QSplitter,
-    QTableView, QToolButton, QVBoxLayout, QWidget,
+    QDialog, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QPushButton, QScrollArea, QSizePolicy, QVBoxLayout, QWidget,
 )
 
-from .domain import Emerging, Evidence, Track
-from .reports import shortlist
-from .security import browser_link, citation
-from .timekeeping import civil_start, display, local_day, now_utc, stamp
-from .ui_theme import PALETTE, label
+from .domain import Track
+from .newsroom import CziStory, build_edition, relative_time, story_from_row
+from .timekeeping import civil_start, local_day, now_utc, stamp
+from .ui_theme import label
 
 
 def scroll(widget: QWidget) -> QScrollArea:
     area = QScrollArea()
     area.setWidgetResizable(True)
+    area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     area.setWidget(widget)
     return area
 
 
 def button(text, callback=None, *, primary=False) -> QPushButton:
-    b = QPushButton(text)
+    result = QPushButton(text)
+    result.setCursor(Qt.CursorShape.PointingHandCursor)
+    result.setAutoDefault(False)
+    result.setSizePolicy(QSizePolicy.Policy.Expanding if text else QSizePolicy.Policy.Minimum,
+                         QSizePolicy.Policy.Preferred)
     if callback:
-        b.clicked.connect(callback)
+        result.clicked.connect(callback)
     if primary:
-        b.setObjectName("primary")
-    return b
+        result.setObjectName("primary")
+    return result
 
 
-class FindingsModel(QAbstractTableModel):
-    columns = ("Finding", "Track", "Evidence", "When (Central)")
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.rows = []
-
-    def set_rows(self, rows):
-        self.beginResetModel()
-        self.rows = rows
-        self.endResetModel()
-
-    def rowCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.rows)
-
-    def columnCount(self, parent=QModelIndex()):
-        return 0 if parent.isValid() else len(self.columns)
-
-    def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
-        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
-            return self.columns[section]
-        return None
-
-    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
-        if not index.isValid():
-            return None
-        row = self.rows[index.row()]
-        if role == Qt.ItemDataRole.DisplayRole:
-            return (("KEV · " if row["urgent"] else "") + row["title"], row["dominant_track"],
-                    row["evidence"], display(row["relevance_at"]))[index.column()]
-        if role == Qt.ItemDataRole.ToolTipRole:
-            # Qt tooltips interpret angle brackets, so return a signal-free plain projection.
-            return row["title"].replace("<", "‹").replace(">", "›")
-        if role == Qt.ItemDataRole.ForegroundRole and row["urgent"] and index.column() == 0:
-            return QColor(PALETTE["critical"])
-        if role == Qt.ItemDataRole.FontRole and row["observation"]["cve_ids"] and index.column() == 0:
-            return QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
-        return None
+def wrapped(value: str, width: int = 74) -> str:
+    return "\n".join(textwrap.wrap(value, width=width, break_long_words=True,
+                                   break_on_hyphens=True, replace_whitespace=False)) or value
 
 
-class FindingDetail(QWidget):
-    def __init__(self, store, status):
+class StoryIndexItem(QFrame):
+    def __init__(self, story, open_story, compact=False):
         super().__init__()
-        self.store, self.status, self.row, self.loading = store, status, None, False
-        root = QVBoxLayout(self)
-        self.heading = label("Select a finding", "section", wrap=True)
-        root.addWidget(self.heading)
-        self.identity = label("", "eyebrow", wrap=True)
-        root.addWidget(self.identity)
-        self.summary = label("", wrap=True)
-        self.summary.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        root.addWidget(self.summary)
-        links = QHBoxLayout()
-        self.open = button("Open publisher", self.open_url)
-        self.copy = button("Copy citation", self.copy_url)
-        links.addWidget(self.open)
-        links.addWidget(self.copy)
-        root.addLayout(links)
-        self.sections = {}
-        for title in ("Evidence, dates and ranking", "Technical context and defensive actions", "Sources and revision history"):
-            toggle = QToolButton()
-            toggle.setText(title)
-            toggle.setCheckable(True)
-            toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            toggle.setArrowType(Qt.ArrowType.RightArrow)
-            content = label("", "muted", wrap=True)
-            content.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            content.hide()
-            toggle.toggled.connect(content.setVisible)
-            toggle.toggled.connect(lambda state, b=toggle: b.setArrowType(
-                Qt.ArrowType.DownArrow if state else Qt.ArrowType.RightArrow))
-            self.sections[title] = content
-            root.addWidget(toggle)
-            root.addWidget(content)
-        self.reviewbox = QGroupBox("Local review")
-        inner = QVBoxLayout(self.reviewbox)
-        reviewbar = QHBoxLayout()
-        self.saved = QCheckBox("Saved")
-        self.review = QComboBox()
-        self.review.setAccessibleName("Review state")
-        self.review.addItems(("Unread", "Read", "Reviewed"))
-        reviewbar.addWidget(self.saved)
-        reviewbar.addWidget(self.review, 1)
-        inner.addLayout(reviewbar)
-        self.tags = QLineEdit()
-        self.tags.setPlaceholderText("Tags, comma separated")
-        self.tags.setAccessibleName("Finding tags")
-        self.tags.setMaxLength(1500)
-        inner.addWidget(self.tags)
-        self.note = QPlainTextEdit()
-        self.note.setAccessibleName("Local research note")
-        self.note.setPlaceholderText("Research notes · local only")
-        self.note.setMaximumHeight(120)
-        inner.addWidget(self.note)
-        self.save = button("Save review and notes", self.flush)
-        inner.addWidget(self.save)
-        root.addWidget(self.reviewbox)
-        root.addStretch()
-        self.load(None)
-
-    def load(self, id_):
-        self.row = self.store.detail(id_) if id_ is not None else None
-        row = self.row
-        for item in (self.copy, self.open, self.reviewbox):
-            item.setEnabled(bool(row))
-        if not row:
-            self.heading.setText("Select a finding")
-            self.identity.clear()
-            self.summary.clear()
-            for field in self.sections.values():
-                field.clear()
-            self.note.clear()
-            self.tags.clear()
-            self.saved.setChecked(False)
-            self.review.setCurrentIndex(0)
-            return
-        obs = row["observation"]
-        self.heading.setText(obs["title"])
-        self.identity.setText("  /  ".join(filter(None, (obs["track"], obs["subtrack"], obs["evidence"]))))
-        self.summary.setText(obs["summary"] or "No technical summary supplied by the collected source.")
-        self.open.setEnabled(bool(browser_link(obs["original_url"])))
-        self.open.setToolTip("Only recognized publisher origins can be opened directly. Other citations can be copied.")
-        self.sections["Evidence, dates and ranking"].setText("\n".join((
-            obs["confidence"], f"Publisher: {obs['publisher']}", f"Source URL: {obs['original_url']}",
-            f"Event time: {display(obs['event_at'])}", f"Published: {display(obs['published_at'])}",
-            f"Source updated: {display(obs['updated_at'])}",
-            f"First seen: {display(row['first_seen_at'])}", f"Last seen: {display(row['last_seen_at'])}",
-            f"Last material revision: {display(row['material_at'])}",
-            f"Date used in list: {row['relevance_basis']}", f"Exploitation: {obs['exploitation_status']}",
-            f"Severity: {obs['severity']}", f"Track associations: {', '.join(row['tracks'])}",
-            f"Editorial scoring (not confidence): urgency {row['urgency']}, significance {row['significance']}, "
-            f"opportunity {row['opportunity']}", row["rationale"],
-        )))
-        technical = [f"{name}: {value or 'Unknown'}" for name, value in obs["metadata"].items()]
-        technical += [f"Defensive action: {s}" for s in obs["defensive_actions"]]
-        technical += ["Mechanism, prerequisites and trust boundaries are unspecified unless the source supplies them."]
-        self.sections["Technical context and defensive actions"].setText("\n".join(technical))
-        evidence_lines = []
-        for rel in row["citations"]:
-            evidence_lines += [f"{rel['publisher']} · {rel['original_url']}"]
-            evidence_lines += [f"{cl['evidence']} · {cl['qualifier']} · {cl['statement']} · {cl['url']}"
-                               for cl in rel["claims"]]
-        for rev in row["revisions"]:
-            previous = json.loads(rev["previous_payload"]) if rev["previous_payload"] else {}
-            current = json.loads(rev["payload"])
-            keys = ("title", "summary", "metadata", "defensive_actions", "source_version", "confidence")
-            changed = ", ".join(name.replace("_", " ") for name in keys if previous.get(name) != current.get(name))
-            evidence_lines.append(f"{display(rev['created_at'])} · {rev['reason']} · {changed or 'source fields'}")
-        self.sections["Sources and revision history"].setText("\n".join(evidence_lines))
-        self.saved.setChecked(bool(row["saved"]))
-        self.review.setCurrentText(row["review"])
-        self.tags.setText(", ".join(row["tags"]))
-        self.note.setPlainText(row["note"])
-
-    def flush(self):
-        if self.row is None:
-            return
-        try:
-            self.store.set_state(self.row["event_id"], stamp(now_utc()), saved=self.saved.isChecked(),
-                                 review=self.review.currentText(), note=self.note.toPlainText(),
-                                 tags=self.tags.text().split(","))
-        except (ValueError, sqlite3.Error) as err:
-            self.status(f"Review not saved · {err}")
-        else:
-            self.status("Review saved locally")
-
-    def copy_url(self):
-        url = citation(self.row["observation"]["original_url"]) if self.row else ""
-        if url:
-            QApplication.clipboard().setText(url)
-            self.status("Citation copied")
-
-    def open_url(self):
-        url = browser_link(self.row["observation"]["original_url"]) if self.row else ""
-        if not url:
-            return
-        dialog = QMessageBox(self)
-        dialog.setIcon(QMessageBox.Icon.Question)
-        dialog.setWindowTitle("Open publisher")
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText("Hand this URL to the system browser?\n\n" + url)
-        dialog.setStandardButtons(QMessageBox.StandardButton.Open | QMessageBox.StandardButton.Cancel)
-        dialog.setDefaultButton(QMessageBox.StandardButton.Cancel)
-        if dialog.exec() == QMessageBox.StandardButton.Open and not QDesktopServices.openUrl(QUrl(url)):
-            self.status("The system browser did not accept this URL")
+        self.setObjectName("storyRule")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 12, 0, 14)
+        layout.setSpacing(5)
+        kicker = ("BREAKING // " if story.urgent else "") + story.beat.upper()
+        if story.subtrack:
+            kicker += " // " + story.subtrack.upper()
+        layout.addWidget(label(kicker, "critical" if story.urgent else "eyebrow", wrap=True))
+        headline = button(wrapped(story.title), lambda _=False: open_story(story.id))
+        headline.setObjectName("wireLink" if compact else "headline")
+        headline.setAccessibleName(story.title)
+        headline.setToolTip(story.title.replace("<", "‹").replace(">", "›"))
+        layout.addWidget(headline)
+        if story.summary and not compact:
+            layout.addWidget(label(story.summary, "muted", wrap=True))
+        layout.addWidget(label(f"{story.source}  /  {relative_time(story.relevance_at)}  /  "
+                               f"{story.read_minutes} MIN READ", "mono", wrap=True))
 
 
 class FindingsPage(QWidget):
-    def __init__(self, store, preferences, status):
+    """A beat or reading-list index, deliberately not a database table."""
+
+    def __init__(self, store, preferences, status, open_story):
         super().__init__()
-        self.store, self.preferences, self.status = store, preferences, status
+        self.store = store
+        self.preferences = preferences
+        self.status = status
+        self.open_story = open_story
         self.mode = "all"
         self.offset = 0
-        self.page_size = 100
+        self.page_size = 50
+        self.rows = []
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 14, 22, 15)
-        self.title = label("Findings", "title")
+        root.setContentsMargins(22, 17, 22, 15)
+        self.title = label("Latest Dispatches", "title", wrap=True)
         root.addWidget(self.title)
-        filter_ = QHBoxLayout()
+        self.description = label("Collected publisher filings, ordered for reading rather than workflow processing.",
+                                 "muted", wrap=True)
+        root.addWidget(self.description)
         self.search = QLineEdit()
-        self.search.setAccessibleName("Search intelligence")
-        self.search.setPlaceholderText("Search title, summary, CVE, paper or repository ID")
+        self.search.setAccessibleName("Search this editorial index")
+        self.search.setPlaceholderText("Search headline, synopsis, CVE, paper or repository ID")
         self.search.setMaxLength(160)
-        filter_.addWidget(self.search, 1)
-        self.filter_evidence = QComboBox()
-        self.filter_evidence.setAccessibleName("Evidence filter")
-        self.filter_evidence.addItems(["All evidence", *Evidence])
-        filter_.addWidget(self.filter_evidence)
-        self.filter_subtrack = QComboBox()
-        self.filter_subtrack.setAccessibleName("Emerging technology subtrack")
-        self.filter_subtrack.addItems(["All subtracks", *Emerging])
-        filter_.addWidget(self.filter_subtrack)
-        root.addLayout(filter_)
-        split = QSplitter(Qt.Orientation.Horizontal)
-        self.model = FindingsModel(self)
-        self.table = QTableView()
-        self.table.setAccessibleName("Intelligence results")
-        self.table.setModel(self.model)
-        self.table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.setWordWrap(False)
-        self.table.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.table.verticalHeader().hide()
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for i in (1, 2, 3):
-            self.table.horizontalHeader().setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
-        split.addWidget(self.table)
-        self.detail = FindingDetail(store, status)
-        split.addWidget(scroll(self.detail))
-        split.setSizes([550, 390])
-        split.setChildrenCollapsible(False)
-        root.addWidget(split, 1)
+        root.addWidget(self.search)
+        self.results = label("", "mono")
+        root.addWidget(self.results)
+        self.body = QWidget()
+        self.items = QVBoxLayout(self.body)
+        self.items.setContentsMargins(0, 0, 0, 0)
+        self.items.setSpacing(0)
+        root.addWidget(scroll(self.body), 1)
         pagination = QHBoxLayout()
-        self.results = label("", "muted")
-        self.prev = button("Previous", lambda: self.turn(-1))
-        self.next = button("Next", lambda: self.turn(1))
-        pagination.addWidget(self.results, 1)
+        pagination.addStretch(1)
+        self.prev = button("PREVIOUS PAGE", lambda: self.turn(-1))
+        self.prev.setObjectName("utility")
+        self.next = button("NEXT PAGE", lambda: self.turn(1))
+        self.next.setObjectName("utility")
         pagination.addWidget(self.prev)
         pagination.addWidget(self.next)
         root.addLayout(pagination)
@@ -278,65 +109,155 @@ class FindingsPage(QWidget):
         self.debounce.setInterval(160)
         self.debounce.timeout.connect(self.reload)
         self.search.textChanged.connect(self.invalidate)
-        self.filter_subtrack.currentIndexChanged.connect(self.invalidate)
-        self.filter_evidence.currentIndexChanged.connect(self.invalidate)
-        self.table.selectionModel().currentChanged.connect(self.pick)
 
     def invalidate(self):
         self.offset = 0
         self.debounce.start()
 
     def configure(self, title, mode="all", *, select=None):
-        self.title.setText(title)
+        self.title.setText(str(title))
         self.mode = mode
         self.offset = 0
-        self.filter_subtrack.setVisible(mode == Track.EMERGING)
-        self.search.clear()
-        self.filter_evidence.setCurrentIndex(0)
-        self.filter_subtrack.setCurrentIndex(0)
         self.debounce.stop()
+        self.search.blockSignals(True)
+        self.search.clear()
+        self.search.blockSignals(False)
         self.reload(select=select)
 
     def reload(self, *, select=None):
-        match = {"text": self.search.text(), "weights": self.preferences().weights,
-                 "evidence": self.filter_evidence.currentText() if self.filter_evidence.currentIndex() else ""}
+        if select is not None:
+            self.open_story(select)
+            return
+        match = {"text": self.search.text(), "weights": self.preferences().weights}
         try:
             if self.mode == "first":
-                now = now_utc()
-                with self.store.read() as db:
-                    ranked = shortlist(self.store, db, local_day(now), stamp(now), match["weights"])[:3]
-                    rows = [item for item in ranked if (not match["evidence"] or item["evidence"] == match["evidence"])
-                            and match["text"].casefold() in (item["title"] + " " + item["summary"]).casefold()]
+                rows = list(build_edition(self.store, match["weights"]).brief)
+                self.description.setText("Editors' spotlight: significant source filings outside the lead and secondary packages.")
+                needle = match["text"].casefold()
+                rows = [story for story in rows if needle in (story.title + " " + story.summary).casefold()]
             else:
                 if isinstance(self.mode, Track):
                     match["track"] = self.mode
-                if self.mode == Track.EMERGING and self.filter_subtrack.currentIndex():
-                    match["subtrack"] = self.filter_subtrack.currentText()
                 if self.mode == "saved":
                     match["saved"] = True
-                if self.mode == "urgent":
+                    self.description.setText("Your source-filed reading list. Notes and reading state remain local.")
+                elif self.mode == "urgent":
                     match["urgent"] = True
                     match["since"] = stamp(civil_start(local_day(now_utc()) - timedelta(days=29)))
-                if select is not None:
-                    match["event_id"] = select
+                    self.description.setText("Government-designated exploited vulnerabilities and material updates from the last 30 days.")
+                else:
+                    self.description.setText("Collected publisher filings, ordered for reading rather than workflow processing.")
                 rows = self.store.list_findings(**match, limit=self.page_size + 1, offset=self.offset)
         except sqlite3.Error:
-            self.status("Search could not read the database. Retry or check local storage.")
+            self.status("This editorial index could not read local storage. Retry or inspect Source Health.")
             return
+        self.rows = rows[:self.page_size]
         self.next.setEnabled(len(rows) > self.page_size)
         self.prev.setEnabled(self.offset > 0)
-        self.model.set_rows(rows[:self.page_size])
-        self.detail.load(None)
-        self.results.setText(f"{self.offset + 1}–{self.offset + min(self.page_size, len(rows))} results"
-                             if rows else "No matching cached findings")
-        if rows:
-            self.table.selectRow(0)
-            self.detail.load(rows[0]["event_id"])
+        self.clear()
+        for row in self.rows:
+            story = row if isinstance(row, CziStory) else story_from_row(row)
+            self.items.addWidget(StoryIndexItem(story, self.open_story, compact=self.mode == "urgent"))
+        if not self.rows:
+            empty = label("No matching source filings in this edition.", "section", wrap=True)
+            self.items.addWidget(empty)
+            self.items.addWidget(label("Try another search, refresh approved sources when online, or return to the Front Page.",
+                                       "muted", wrap=True))
+        self.results.setText(f"{self.offset + 1}–{self.offset + len(self.rows)} DISPATCHES"
+                             if self.rows else "NO MATCHING DISPATCHES")
+        self.items.addStretch(1)
+
+    def clear(self):
+        while self.items.count():
+            item = self.items.takeAt(0)
+            widget = item.widget()
+            if widget:
+                widget.hide()
+                widget.deleteLater()
+            elif item.layout():
+                self.clear_layout(item.layout())
+
+    def clear_layout(self, layout):
+        while layout.count():
+            item = layout.takeAt(0)
+            if item.widget():
+                item.widget().hide()
+                item.widget().deleteLater()
+            elif item.layout():
+                self.clear_layout(item.layout())
 
     def turn(self, delta):
         self.offset = max(0, self.offset + delta * self.page_size)
         self.reload()
 
-    def pick(self, current, _previous):
-        if current.isValid() and current.row() < len(self.model.rows):
-            self.detail.load(self.model.rows[current.row()]["event_id"])
+
+class SearchOverlay(QDialog):
+    def __init__(self, store, open_story, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.open_story = open_story
+        self.rows = []
+        self.setModal(True)
+        self.setWindowTitle("Search CZI")
+        self.resize(720, 570)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 22, 24, 20)
+        layout.addWidget(label("SEARCH THE INTELLIGENCE EDITION", "eyebrow"))
+        layout.addWidget(label("Find a source filing", "title"))
+        self.search = QLineEdit()
+        self.search.setAccessibleName("Instant headline search")
+        self.search.setPlaceholderText("Headline, CVE, arXiv ID, publisher or repository")
+        self.search.setMaxLength(160)
+        layout.addWidget(self.search)
+        self.hint = label("ENTER OPENS THE SELECTED FILING  /  ESC CLOSES", "mono")
+        layout.addWidget(self.hint)
+        self.list = QListWidget()
+        self.list.setAccessibleName("Headline search results")
+        self.list.setWordWrap(True)
+        self.list.setUniformItemSizes(False)
+        layout.addWidget(self.list, 1)
+        close = button("CLOSE SEARCH", self.reject)
+        close.setObjectName("utility")
+        layout.addWidget(close)
+        self.debounce = QTimer(self)
+        self.debounce.setSingleShot(True)
+        self.debounce.setInterval(120)
+        self.debounce.timeout.connect(self.reload)
+        self.search.textChanged.connect(lambda: self.debounce.start())
+        self.search.returnPressed.connect(self.open_current)
+        self.list.itemActivated.connect(self.open_item)
+        self.list.itemDoubleClicked.connect(self.open_item)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.search.setFocus()
+        self.search.selectAll()
+        self.reload()
+
+    def reload(self):
+        try:
+            self.rows = self.store.list_findings(text=self.search.text(), limit=40, qualifying=False)
+        except sqlite3.Error:
+            self.rows = []
+            self.hint.setText("LOCAL SEARCH IS UNAVAILABLE · CHECK SOURCE HEALTH")
+            return
+        self.list.clear()
+        for row in self.rows:
+            obs = row["observation"]
+            item = QListWidgetItem(f"{obs['title']}\n{obs['publisher']} · {relative_time(row['relevance_at'])}")
+            item.setData(Qt.ItemDataRole.UserRole, row["event_id"])
+            item.setToolTip(obs["title"].replace("<", "‹").replace(">", "›"))
+            self.list.addItem(item)
+        self.hint.setText(f"{len(self.rows)} SOURCE FILINGS  /  ENTER OPENS  /  ESC CLOSES")
+        if self.rows:
+            self.list.setCurrentRow(0)
+
+    def open_current(self):
+        self.open_item(self.list.currentItem())
+
+    def open_item(self, item):
+        if item is None:
+            return
+        event_id = item.data(Qt.ItemDataRole.UserRole)
+        self.accept()
+        self.open_story(event_id)

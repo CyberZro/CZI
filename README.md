@@ -1,19 +1,39 @@
 # CyberZro Intelligence (CZI)
 
-CZI is a native, local-first intelligence workstation for Linux. It organizes public
-research, defensive advisories and release metadata across seven tracks. The dashboard,
-saved findings and report archive work offline. An observed source claim is not
-independent verification, and a collection digest is not a technical investigation.
+CZI is a local-first daily cybersecurity, threat-intelligence and AI-security
+publication for Linux. It organizes public research, defensive advisories and
+release metadata across seven tracks in a native PySide6 broadsheet, with an
+optional browser edition backed by the same SQLite store. Saved reading and the
+report archive work offline. An observed source claim is not independent
+verification, and a collection digest is not a technical investigation.
 
-**Start from a checkout** with Python 3.11+ and PySide6 available.
+**Open the native publication from a checkout** with Python 3.11+ and PySide6 6.8+.
 
 ```sh
-PYTHONPATH=src python -m czi
+PYTHONPATH=src python3 -m czi
 ```
 
-No sources are contacted on first launch. Click **Refresh sources** when ready.
-The application-open scheduler is opt-in. Optional `systemd --user` artifacts
-are never installed or enabled by CZI.
+**Build and open the optional browser edition** with Node.js and npm available.
+The browser server is read-only and binds only to `127.0.0.1`.
+
+```sh
+cd web
+npm ci
+npm run build
+cd ..
+PYTHONPATH=src python3 -m czi web
+```
+
+Open `http://127.0.0.1:8765/`. For browser development, keep that bridge running
+and use `npm run dev` in `web/`; Vite serves the interface at
+`http://127.0.0.1:5173/` and proxies read-only API reads to the bridge. Browser
+saved/read/theme state stays in that browser. Native private notes do not cross
+the browser API.
+
+No sources are contacted on first launch or by browser edition synchronization.
+Click **Refresh sources** in the native application, or use the existing CLI, when
+ready to collect. The application-open scheduler is opt-in. Optional
+`systemd --user` artifacts are never installed or enabled by CZI.
 
 - [Operation, installation and recovery](docs/OPERATION.md)
 - [Architecture and source policy](docs/ARCHITECTURE.md)

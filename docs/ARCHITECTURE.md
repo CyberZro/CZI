@@ -4,9 +4,11 @@
 
 **Accepted.** Use Python and Qt Widgets on Linux, SQLite for durable data,
 and a stdlib-only collection core. Qt model/view, a bounded page size and a
-worker QThread keep collection independent of the GUI. A web shell would
-introduce a browser and more authority than this reader needs. A service
-database would make an offline workspace depend on a network or daemon.
+worker QThread keep collection independent of the GUI. Replacing the native
+reader with a browser-only shell would discard the existing desktop interaction
+model. A service database would make an offline workspace depend on a network
+or daemon. ADR-002 therefore adds a constrained browser projection without
+replacing this native foundation.
 
 ```text
 Approved publisher metadata ── exact request policy ── bounded HTTPS
@@ -31,7 +33,31 @@ Format adapter ── typed observation + claim ── SQLite source transaction
 | `collection.py` | Cross-process lease, manual or daily slot, isolated source transactions, conditional caching and outcome accounting. |
 | `schema.py`, `store.py` | Migrations, canonical events, observation history, evidence, search projection, review state and verified backup. |
 | `reports.py` | Source-linked briefings, report revisions and provenance, exact original imports, distinct-event coverage summaries. |
-| `ui*.py`, `cli.py` | Presentation and explicit user actions. Offline is supported. There is no source-specific parsing in the GUI. |
+| `newsroom.py` | Shared deterministic edition selection, chronological wire projection, source-summary readers and SHA-256-derived editorial cover specifications. Empty beats remain empty. |
+| `ui*.py`, `cli.py` | Native broadsheet, full-page reader and explicit user actions. Offline is supported. There is no source-specific parsing in the GUI. |
+| `web_bridge.py`, `web/` | Optional loopback browser publication. React and Vite are build/interface dependencies; Python remains the owner of SQLite and collection. |
+
+## ADR-002 · optional read-only browser publication
+
+**Accepted.** Provide the same publication in a browser while retaining the
+native PySide6 application. `czi web` serves the built `web/dist/` shell and
+three read-only endpoints: `GET /api/health`, `GET /api/edition`, and
+`GET /api/story?id=<positive integer>`. The server binds to `127.0.0.1`, checks
+loopback `Host` and allowed development/preview `Origin` values, rejects
+mutations and traversal, and never starts collection.
+
+The browser uses hash-addressable front, beat, search, saved, wire and story
+routes. Successful edition reads may be cached for explicit offline recovery;
+the service worker does not intercept or cache `/api/` responses. Browser
+saved/read/theme state is local to that browser. Native private notes are not
+serialized into browser payloads, and browser actions cannot mutate native
+SQLite state. Source synopses remain source synopses: the interface does not
+manufacture article bodies or substitute demonstration stories for missing data.
+
+Node.js is a browser build/development dependency only. No always-on service,
+remote account, cloud synchronization, telemetry or automatic publisher
+collection is introduced. The optional browser shell is supported from a
+checkout; packaging its generated assets is a separate release task.
 
 ## Data and timing
 
