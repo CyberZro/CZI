@@ -398,12 +398,15 @@ class ArchivePage(QWidget):
             return
         file, selection = QFileDialog.getSaveFileName(
             self, "Export one report revision", "",
-            "Report text (*.md *.txt);;CZI report JSON (*.json);;Exact original (*)")
+            "Report text (*.md *.txt);;CZI report JSON (*.json);;Exact original (*)",
+            options=QFileDialog.Option.DontConfirmOverwrite)
         if not file:
             return
         mode = "json" if selection.startswith("CZI") else "original" if selection.startswith("Exact") else "body"
         try:
             export_report(self.host.store, self.revision_id, Path(file), mode)
+        except FileExistsError:
+            self.host.message("That file already exists and was left unchanged · choose another name")
         except (OSError, ValueError, sqlite3.Error) as err:
             self.host.message(f"Report export failed · {err}")
         else:
@@ -643,6 +646,7 @@ class MainWindow(QMainWindow):
             self.beat_buttons[name] = control
         self.beat_layout.addStretch(1)
         self.beat_layout.addWidget(button("DEEP ARCHIVE", lambda: self.navigate("Report Archive")))
+        self.beat_layout.addWidget(button("SOURCE HEALTH", lambda: self.navigate("Source Health")))
         self.beat_layout.addWidget(button("SETTINGS", lambda: self.navigate("Settings")))
         self.beat_scroll = QScrollArea()
         self.beat_scroll.setObjectName("beatScroll")
@@ -742,7 +746,14 @@ class MainWindow(QMainWindow):
         with self.store.read() as db:
             return shortlist(self.store, db, local_day(now), stamp(now), self.prefs.weights)
 
-    def show_view(self, name):
+    def mark_section(self, name):
+        for key, control in self.beat_buttons.items():
+            control.setChecked(key == name)
+
+    def show_view(self, name, *, resume=False):
+        if self.view == "reader" and not self.reader.leave():
+            self.mark_section(self.previous_view)
+            return
         if self.view != "reader":
             self.previous_view = self.view
         self.view = name
@@ -766,18 +777,20 @@ class MainWindow(QMainWindow):
             else:
                 mode = name if isinstance(name, Track) else {
                     "Daily Brief": "first", "Breaking": "urgent", "Saved Reading List": "saved",
-                    "Live Wire": "all",
+                    "Live Wire": "wire",
                 }.get(name, "all")
                 title = BEAT_LABELS[name] if isinstance(name, Track) else {
                     "Daily Brief": "The Daily Brief", "Breaking": "Breaking Wire",
                     "Saved Reading List": "Saved Reading List", "Live Wire": "Live Intelligence Wire",
                 }.get(name, str(name))
-                self.findings.configure(title, mode)
+                if resume:
+                    self.findings.reload()
+                else:
+                    self.findings.configure(title, mode)
                 self.stack.setCurrentWidget(self.findings)
         except (ValueError, sqlite3.Error, OSError):
             self.message("This edition could not be loaded. Check local storage and Source Health.")
-        for key, control in self.beat_buttons.items():
-            control.setChecked(key == name)
+        self.mark_section(name)
 
     def describe_health(self, now):
         data = self.store.health()
@@ -827,11 +840,16 @@ class MainWindow(QMainWindow):
     def navigate(self, name):
         self.show_view(name)
 
-    def restore_view(self, name):
+    def reveal(self):
+        """Bring the window back from the tray or taskbar without undoing maximized or full screen."""
         self.compact.hide()
-        self.showNormal()
+        self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+        self.show()
         self.raise_()
         self.activateWindow()
+
+    def restore_view(self, name):
+        self.reveal()
         self.navigate(name)
 
     def restore_front(self):
@@ -851,8 +869,9 @@ class MainWindow(QMainWindow):
     def open_item(self, id_):
         if id_ is None:
             return
-        self.compact.hide()
-        self.show()
+        self.reveal()
+        if self.view == "reader" and not self.reader.leave():
+            return
         if self.view != "reader":
             self.previous_view = self.view
         edition = self.load_edition()
@@ -871,7 +890,7 @@ class MainWindow(QMainWindow):
 
     def back_to_edition(self):
         target = self.previous_view if self.previous_view != "reader" else NAV[0]
-        self.show_view(target)
+        self.show_view(target, resume=True)
 
     def focus_search(self):
         self.search_overlay.open()
@@ -984,6 +1003,9 @@ class MainWindow(QMainWindow):
             self.update_compact()
 
     def closeEvent(self, event: QCloseEvent):
+        if self.view == "reader" and not self.reader.leave():
+            event.ignore()
+            return
         if self.thread:
             self.closing = True
             self.cancel.set()

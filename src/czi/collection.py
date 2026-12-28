@@ -161,9 +161,16 @@ def refresh(paths: Paths, store: Database, prefs: Preferences, *, trigger: str =
         run_id = store.new_run(trigger, str(slot) if slot else None, str(local_day(started)), stamp(started), enabled)
         if run_id is None:
             return RunResult("scheduled slot already attempted")
-        cache, results = Cache(paths.cache), []
+        cache, results, unreachable = Cache(paths.cache), {}, set()
         limit_at = monotonic() + 115.0
-        for source in enabled:
+
+        def attempts():
+            yield from enabled
+            # A run at wake or login can start before the network is up. Once a source answers, retry the ones it missed.
+            if any(state in {"ok", "partial"} for _, state, _, _ in results.values()):
+                yield from [source for source in enabled if source.id in unreachable]
+
+        for source in attempts():
             if cancel.is_set():
                 break
             progress(f"Collecting {source.name}")
@@ -179,6 +186,8 @@ def refresh(paths: Paths, store: Database, prefs: Preferences, *, trigger: str =
                 status = "partial" if issues else "ok"
             except FetchError as err:
                 status, issues = ("cancelled" if err.kind == "cancelled" else "failed"), (err,)
+                if err.kind in {"dns", "network", "timeout"}:
+                    unreachable.add(source.id)
             except InputError as err:
                 status, issues = "failed", (FetchError("format", str(err)),)
             if cancel.is_set() and status in {"ok", "partial"}:
@@ -195,15 +204,16 @@ def refresh(paths: Paths, store: Database, prefs: Preferences, *, trigger: str =
                 status, count = "failed", 0
                 issues = (FetchError("policy", "Normalized observations were rejected; source transaction rolled back"),)
                 store.finish_source(run_id, source, completed, (), status, issues, http_status=http_status)
-            results.append((source.id, status, count, str(issues[0]) if issues else ""))
+            results[source.id] = (source.id, status, count, str(issues[0]) if issues else "")
             if status == "ok":
                 try:
                     session.save_cache()
                     cache.prune()
                 except OSError:
                     LOG.warning("Disposable HTTP cache could not be written")
-        status = ("cancelled" if cancel.is_set() else "complete" if all(r[1] == "ok" for r in results)
-                  else "partial" if any(r[1] in {"ok", "partial"} for r in results) else "failed")
+        outcomes = tuple(results.values())
+        status = ("cancelled" if cancel.is_set() else "complete" if all(r[1] == "ok" for r in outcomes)
+                  else "partial" if any(r[1] == "ok" or r[2] for r in outcomes) else "failed")
         when = stamp(clock())
         report = None
         if status in {"complete", "partial"}:
@@ -219,4 +229,4 @@ def refresh(paths: Paths, store: Database, prefs: Preferences, *, trigger: str =
                 raise
             status, revision = "report failed", store.finish_run(run_id, "report failed", when)
             LOG.warning("Report could not be committed; earlier revisions remain unchanged")
-        return RunResult(status, run_id, revision, tuple(results))
+        return RunResult(status, run_id, revision, outcomes)

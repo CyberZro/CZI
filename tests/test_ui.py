@@ -21,8 +21,9 @@ QT = importlib.util.find_spec("PySide6") is not None and os.environ.get("QT_QPA_
 
 if QT:
     from PySide6.QtCore import qVersion
+    from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication
+    from PySide6.QtWidgets import QApplication, QFileDialog, QPushButton
     from czi.ui import MainWindow, NAV
 
 
@@ -32,8 +33,12 @@ class DesktopSmoke(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
+        cls.font = cls.app.font()
 
     def setUp(self):
+        # Earlier windows style the shared application. Every test starts as a first launch does.
+        self.app.setStyleSheet("")
+        self.app.setFont(self.font)
         self.tmp = TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         root = Path(self.tmp.name)
@@ -50,17 +55,21 @@ class DesktopSmoke(unittest.TestCase):
         print(f"\nCZI offscreen Qt {qVersion()} | show/process {((perf_counter()-start)*1000):.0f} ms including 50 ms wait")
         return window
 
-    def collect_one(self):
+    def collect_one(self, *titles):
         from test_core import payload
         moment = now_utc()
         now, day = stamp(moment), local_day(moment)
         cisa = BY_ID["cisa-kev"]
         run = self.db.new_run("manual", None, str(day), now, (cisa,))
         self.db.start_source(run, cisa.id, now)
-        record = kev(cisa, payload(day=str(day)), moment).observations[0]
-        self.db.finish_source(run, cisa, now, (record,), "ok")
+        records = tuple(kev(cisa, payload(title, number=1234 + index, day=str(day)), moment).observations[0]
+                        for index, title in enumerate(titles or ("Fixture vulnerability",)))
+        self.db.finish_source(run, cisa, now, records, "ok")
         self.db.finish_run(run, "complete", now)
         return self.db.list_findings()[0]["event_id"]
+
+    def buttons(self, window, text):
+        return [control for control in window.findChildren(QPushButton) if control.text() == text]
 
     def test_offline_launch_navigation_and_window_state(self):
         with patch("czi.ui.refresh", side_effect=AssertionError("Offline UI made a collection request")):
@@ -174,6 +183,125 @@ class DesktopSmoke(unittest.TestCase):
         for name, control in window.beat_buttons.items():
             with self.subTest(section=str(name)):
                 self.assertGreaterEqual(control.width(), control.sizeHint().width())
+
+    def test_ticker_shows_ampersands(self):
+        self.collect_one("AT&T Router Command Injection")
+        window = self.window(Preferences(offline=True))
+        self.assertIn("AT&&T", window.ticker_button.text())
+        self.assertTrue(window.ticker_button.shortcut().isEmpty())
+
+    def test_leaving_a_story_keeps_unsaved_notes_and_reading_state(self):
+        first = self.collect_one("First fixture", "Second fixture", "Third fixture")
+        window = self.window(Preferences(offline=True))
+
+        def continue_reading():
+            window.reader.continue_layout.itemAt(1).widget().click()
+
+        def search_result():
+            window.focus_search()
+            window.search_overlay.open_current()
+
+        routes = {"escape": lambda: QTest.keyClick(window.reader.note, Qt.Key.Key_Escape),
+                  "back": window.reader.back.click, "continue": continue_reading, "next": lambda: window.step_story(1),
+                  "search": search_result, "section": window.beat_buttons["Live Wire"].click,
+                  "tray": window.restore_front, "close": window.close}
+        for name, leave in routes.items():
+            with self.subTest(route=name):
+                window.open_item(first)
+                window.reader.note.setPlainText(f"Typed before {name}")
+                window.reader.tags.setText(f"tag-{name}")
+                window.reader.saved.setChecked(not window.reader.saved.isChecked())
+                expected = window.reader.saved.isChecked()
+                leave()
+                row = self.db.detail(first)
+                self.assertEqual((row["note"], row["tags"], bool(row["saved"])),
+                                 (f"Typed before {name}", [f"tag-{name}"], expected))
+
+    def test_reading_without_edits_writes_nothing(self):
+        event_id = self.collect_one()
+        window = self.window(Preferences(offline=True))
+        window.open_item(event_id)
+        with patch.object(self.db, "set_state", side_effect=AssertionError("No edit was made")):
+            window.back_to_edition()
+        self.assertEqual(window.view, NAV[0])
+
+    def test_notes_that_cannot_be_saved_hold_the_page_once(self):
+        event_id = self.collect_one()
+        window = self.window(Preferences(offline=True))
+        window.open_item(event_id)
+        window.reader.note.setPlainText("x" * 16001)
+        window.beat_buttons["Live Wire"].click()
+        self.assertEqual(window.view, "reader")
+        self.assertFalse(window.beat_buttons["Live Wire"].isChecked())
+        self.assertIn("16,000", window.statusBar().currentMessage())
+        window.reader.note.appendPlainText("still too long")
+        window.close()
+        self.assertTrue(window.isVisible())
+        window.back_to_edition()
+        self.assertEqual(window.view, NAV[0])
+        self.assertEqual(self.db.detail(event_id)["note"], "")
+
+    def test_enter_in_search_opens_the_typed_match_not_the_previous_list(self):
+        self.collect_one("Alpha appliance flaw", "Beta gateway flaw")
+        window = self.window(Preferences(offline=True))
+        window.focus_search()
+        QTest.keyClicks(window.search_overlay.search, "alpha")
+        QTest.keyClick(window.search_overlay.search, Qt.Key.Key_Return)
+        self.assertIn("Alpha", window.reader.heading.text())
+        window.focus_search()
+        QTest.keyClicks(window.search_overlay.search, "no such filing")
+        QTest.keyClick(window.search_overlay.search, Qt.Key.Key_Return)
+        self.assertTrue(window.search_overlay.isVisible())
+
+    def test_paging_starts_at_the_top_and_survives_opening_a_story(self):
+        self.collect_one(*(f"Paged fixture {index}" for index in range(120)))
+        window = self.window(Preferences(offline=True))
+        window.navigate("Live Wire")
+        QTest.qWait(20)
+        bar = window.findings.area.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        self.assertGreater(bar.value(), 0)
+        window.findings.next.click()
+        QTest.qWait(20)
+        self.assertEqual((window.findings.offset, bar.value()), (50, 0))
+        window.open_item(window.findings.rows[0]["event_id"])
+        window.back_to_edition()
+        self.assertEqual((window.view, window.findings.offset), ("Live Wire", 50))
+        window.navigate("Live Wire")
+        self.assertEqual(window.findings.offset, 0)
+
+    def test_source_health_is_reachable_without_a_tray(self):
+        self.collect_one()
+        window = self.window(Preferences(offline=True))
+        self.buttons(window, "SOURCE HEALTH")[0].click()
+        self.assertEqual(window.view, "Source Health")
+
+    def test_opening_a_story_restores_a_minimized_window_and_keeps_it_maximized(self):
+        event_id = self.collect_one()
+        window = self.window(Preferences(offline=True))
+        window.showMaximized()
+        window.setWindowState(window.windowState() | Qt.WindowState.WindowMinimized)
+        self.assertTrue(window.isMinimized())
+        window.open_item(event_id)
+        self.assertFalse(window.isMinimized())
+        self.assertTrue(window.isMaximized())
+        window.restore_front()
+        self.assertTrue(window.isMaximized())
+
+    def test_export_over_an_existing_file_says_so_and_keeps_it(self):
+        moment = now_utc()
+        source = self.paths.data / "import.md"
+        source.write_text("# Original", encoding="utf-8")
+        import_report(self.db, source, local_day(moment), "GUI fixture", "markdown", stamp(moment))
+        window = self.window(Preferences(offline=True))
+        window.navigate("Report Archive")
+        target = self.paths.data / "taken.md"
+        target.write_text("keep", encoding="utf-8")
+        with patch("czi.ui.QFileDialog.getSaveFileName", return_value=(str(target), "Report text")) as dialog:
+            window.archive.export()
+        self.assertIn("already exists", window.statusBar().currentMessage())
+        self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+        self.assertTrue(dialog.call_args.kwargs["options"] & QFileDialog.Option.DontConfirmOverwrite)
 
     def test_app_schedule_retries_a_failed_slot_after_a_pause(self):
         with patch("czi.ui.due_day", return_value=local_day(now_utc())):

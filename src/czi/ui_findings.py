@@ -99,7 +99,8 @@ class FindingsPage(QWidget):
         self.items = QVBoxLayout(self.body)
         self.items.setContentsMargins(0, 0, 0, 0)
         self.items.setSpacing(0)
-        root.addWidget(scroll(self.body), 1)
+        self.area = scroll(self.body)
+        root.addWidget(self.area, 1)
         pagination = QHBoxLayout()
         pagination.addStretch(1)
         self.prev = button("PREVIOUS PAGE", lambda: self.turn(-1))
@@ -150,6 +151,9 @@ class FindingsPage(QWidget):
                     match["urgent"] = True
                     match["since"] = stamp(civil_start(local_day(now_utc()) - timedelta(days=29)))
                     self.description.setText("Government-designated exploited vulnerabilities and material updates from the last 30 days.")
+                elif self.mode == "wire":
+                    match["newest"] = True
+                    self.description.setText("Every collected publisher filing, newest first.")
                 else:
                     self.description.setText("Collected publisher filings, ordered for reading rather than workflow processing.")
                 rows = self.store.list_findings(**match, limit=self.page_size + 1, offset=self.offset)
@@ -194,6 +198,7 @@ class FindingsPage(QWidget):
     def turn(self, delta):
         self.offset = max(0, self.offset + delta * self.page_size)
         self.reload()
+        self.area.verticalScrollBar().setValue(0)
 
 
 class SearchOverlay(QDialog):
@@ -258,6 +263,9 @@ class SearchOverlay(QDialog):
             self.list.setCurrentRow(0)
 
     def open_current(self):
+        if self.debounce.isActive():
+            self.debounce.stop()
+            self.reload()
         self.open_item(self.list.currentItem())
 
     def open_item(self, item):

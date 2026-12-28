@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime
 import hashlib
+from itertools import zip_longest
 import json
 import re
 from typing import Any, Iterable
@@ -18,6 +19,7 @@ from .timekeeping import CENTRAL, display, local_day, now_utc, parse
 
 EPOCH_DAY = date(2026, 1, 1)
 SCHEMA = "czi.edition.v1"
+PER_DESK = 40
 NO_SUMMARY = "The source supplied no summary. Open the original filing for its full context."
 
 BEAT_LABELS = {
@@ -380,7 +382,11 @@ def build_edition(store, weights=(5, 3, 2), *, now: datetime | None = None) -> C
     day = local_day(moment)
     with store.read() as db:
         ranked = shortlist(store, db, day, moment.isoformat().replace("+00:00", "Z"), weights)
-    fallback = store.list_findings(qualifying=True, limit=200, weights=weights)
+        # Every KEV entry is urgent and there are over a thousand, so one shared limit would hide the other desks.
+        desks = [store.query(db, track=track, qualifying=True, newest=True, limit=PER_DESK) for track in Track]
+    fallback = [row for tier in zip_longest(*desks) for row in sorted(filter(None, tier), reverse=True, key=lambda row: (
+        row["urgent"], sum(row[name] * weight for name, weight in
+                           zip(("urgency", "significance", "opportunity"), weights)), row["relevance_at"]))]
     rows = _unique([*ranked, *fallback])
     stories = tuple(story_from_row(row) for row in rows)
     by_id = {story.id: story for story in stories}

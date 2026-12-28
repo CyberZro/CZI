@@ -49,7 +49,8 @@ npm run build
 
 Open `http://127.0.0.1:8765/`. Stop the server with Ctrl+C. The server reads
 the same XDG SQLite database as the native application; it does not refresh
-publishers, expose native private notes, or accept writes. A missing `web/dist/`
+publishers, expose native private notes, or accept writes. It does return your
+native tags, saved flag and reading state with each story. A missing `web/dist/`
 is an explicit startup error, not a reason to fetch or generate source stories.
 
 For interface development, keep the bridge running and execute `npm run dev`
@@ -84,9 +85,11 @@ results from a successful build.
 
 ## Optional desktop installation
 
-Review destinations first. For an upgrade, quit CZI, stop the optional timer,
-take a verified backup and move the prior `czi-app/czi` and `czi-app/web`
-directories aside.
+Review destinations first. For an upgrade, quit CZI and stop both optional
+units with `systemctl --user stop cyberzro-intelligence.timer
+cyberzro-intelligence.service`. Stopping only the timer leaves a pending retry
+running. Then take a verified backup and move the prior `czi-app/czi` and
+`czi-app/web` directories aside.
 
 ```sh
 install -d -m 0700 "$HOME/.local/share/czi-app"
@@ -112,11 +115,12 @@ optional. Always-on-top is a compositor request, not a Wayland guarantee.
 
 Enable application-open scheduling in Settings to opt in. It checks
 periodically and catches up the same day after wake after 09:30 Central.
-A day is consumed once a run collects from at least one source. If every
-source fails, or the run is cancelled or interrupted, the open application
-tries that day again after 15 minutes. Publisher backoff still applies.
-Manual refresh remains available. A scheduled time is a start target, not a completion
-guarantee.
+A day is consumed once a run collects from at least one source and writes its
+digest. Otherwise, including after a cancelled or interrupted run, the open
+application tries that day again after 15 minutes. If the network comes up
+during a run, sources that had no connection are tried once more at the end.
+Publisher backoff still applies. Manual refresh remains available. A scheduled
+time is a start target, not a completion guarantee.
 
 The packaged timer is optional and disabled until installed and enabled.
 Verify its calendar expression first. The timer selects the most recent due
@@ -140,9 +144,13 @@ and its service outcome after invocation. Enabling the timer can trigger a
 persistent catch-up. The service waits up to a minute for DNS before it
 starts, which covers a catch-up at login before the network is up. Exit 3
 means partial collection and a possible partial digest, and the service
-treats it as success. Exit 2 denotes failure or a rejected operation. The
-service tries again 10 minutes later, at most six times in six hours. Offline
-mode also exits 2, so disable the timer if you intend to stay offline.
+treats it as success. Exit 2 denotes failure or a rejected operation, or that
+another collection is already running. The service tries again 10 minutes
+later, at most six times in two hours of awake time. Logging out drops a
+pending retry, so the timer also checks the due day two minutes after each
+login. To retry at once after six failures, run `systemctl --user reset-failed
+cyberzro-intelligence.service` and start the service. Offline mode also exits
+2, so disable the timer if you intend to stay offline.
 
 ## Collection and archive operations
 

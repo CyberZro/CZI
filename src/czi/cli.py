@@ -80,8 +80,10 @@ def main(argv=None) -> int:
             print(f"Collection {result.status} | run {result.run_id or '—'} | report revision {result.report_id or '—'}")
             for source, state, found, issue in result.sources:
                 print(f"{source} · {state} · {found} normalized" + (f" · {issue}" if issue else ""))
-            return (0 if result.status in {"complete", "scheduled slot already attempted", "not due",
-                                          "collection already running"}
+            if result.status == "collection already running":
+                # The other run may still fail. A failing exit makes the timer's service check again later.
+                return 2 if args.scheduled else 0
+            return (0 if result.status in {"complete", "scheduled slot already attempted", "not due"}
                     else 3 if result.status == "partial" else 2)
         if action == "status":
             print(json.dumps(store.health(), indent=2))

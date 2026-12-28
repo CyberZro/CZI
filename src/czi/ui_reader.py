@@ -40,6 +40,7 @@ class StoryReader(QWidget):
         self.story = None
         self.theme = "dark"
         self.next_stories = []
+        self.loaded = self.refused = None
 
         root = QVBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
@@ -260,24 +261,43 @@ class StoryReader(QWidget):
         self.review.setCurrentText(self.row["review"])
         self.tags.setText(", ".join(self.row.get("tags", [])))
         self.note.setPlainText(self.row.get("note", ""))
+        self.loaded, self.refused = self.edits(), None
         self.area.verticalScrollBar().setValue(0)
         self.reading_progress()
 
+    def edits(self):
+        return self.saved.isChecked(), self.review.currentText(), self.tags.text(), self.note.toPlainText()
+
+    def leave(self) -> bool:
+        """Save edits before the page changes. A failed save holds the page once, so nothing is dropped silently."""
+        edits = self.edits()
+        if self.row is None or edits == self.loaded or edits == self.refused:
+            return True
+        error = self.flush()
+        if error is None:
+            return True
+        self.refused = edits
+        self.status(f"This story stays open because its notes were not saved · {error} · Leave again to discard them")
+        return False
+
     def flush(self):
+        """Store the reading state. Returns the error if it could not be stored."""
         if self.row is None:
-            return
+            return None
         try:
             self.store.set_state(self.row["event_id"], stamp(now_utc()), saved=self.saved.isChecked(),
                                  review=self.review.currentText(), note=self.note.toPlainText(),
                                  tags=self.tags.text().split(","))
         except (ValueError, sqlite3.Error) as err:
             self.status(f"Reading state not saved · {err}")
-            return
+            return err
+        self.loaded = self.edits()
         self.row["saved"] = int(self.saved.isChecked())
         self.row["review"] = self.review.currentText()
         self.status("Reading list and notes saved locally")
         if self.on_change:
             self.on_change()
+        return None
 
     def copy_url(self):
         url = citation(self.story.url) if self.story else ""

@@ -5,6 +5,8 @@ Description=CyberZro Intelligence briefing collection at 09:30 Central
 OnCalendar=*-*-* 09:30:00 America/Chicago
 AccuracySec=1min
 Persistent=true
+# Logging out drops a pending retry. This checks the due day again after login, and does nothing if it is done.
+OnStartupSec=2min
 Unit=cyberzro-intelligence.service
 
 [Install]

@@ -32,7 +32,10 @@ the redesigned bridge or browser interface has passed its pending runtime suite.
 
 **Technical.** The first fixture run exposed a mismatch between indexed search
 and the fallback. Substring matching allowed a query token such as OR to
-match inside another word. The fallback now uses bounded literal tokens.
+match inside another word. Both engines now use bounded literal tokens. Words
+of three or more letters also match the start of a longer word, ranked below
+whole-word matches. Shorter words and numbers match only exactly, so OR does
+not find Oracle and one CVE ID does not find another.
 The offscreen worker exercise also exposed a test harness stall with
 `QTest.qWait` while driving the Python worker. The harness now gives the
 worker time and pumps events separately. Transactional source ingestion,

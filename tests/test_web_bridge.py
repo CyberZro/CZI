@@ -43,6 +43,15 @@ class WebBridgeTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
+    def test_server_can_restart_on_the_same_port_at_once(self):
+        port = self.server.server_port
+        self.assertEqual(self.request("GET", "/api/edition")[0], 200)
+        with self.assertRaises(OSError):
+            make_server(self.db, static_dir=self.server.static_dir, port=port)
+        self.server.shutdown()
+        self.server.server_close()
+        make_server(self.db, static_dir=self.server.static_dir, port=port).server_close()
+
     def test_default_static_dir_covers_checkout_and_installed_layouts(self):
         root = Path(self.tmp.name)
         for name, module, assets in (("checkout", "src/czi/web_bridge.py", "web/dist"),

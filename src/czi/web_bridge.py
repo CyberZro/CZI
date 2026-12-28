@@ -16,7 +16,7 @@ MAX_PORT = 65535
 
 class CziHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    allow_reuse_address = True
 
     def __init__(self, address, store, weights, static_dir: Path):
         super().__init__(address, CziRequestHandler)

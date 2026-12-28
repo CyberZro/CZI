@@ -7,8 +7,8 @@ handoff skipped its native tests, and its native window did not launch: `ui.py`
 raised `NameError` while building the section bar. The fix and regression tests
 are in this revision.
 
-Observed in a Linux container with PySide6 6.12.1 and Qt offscreen: **44 tests
-run, 44 passed, 0 skipped** on Python 3.13.18 and 3.14.6. The browser production
+Observed in a Linux container with PySide6 6.12.1 and Qt offscreen: **63 tests
+run, 63 passed, 0 skipped** on Python 3.13.18 and 3.14.6. The browser production
 build reproduced the tracked `web/dist/` byte for byte, and `npm audit` reported
 no known vulnerabilities.
 
@@ -16,10 +16,20 @@ no known vulnerabilities.
 QT_QPA_PLATFORM=offscreen PYTHONPATH=src python3 -B -m unittest discover -s tests -v
 ```
 
-Not verified: live publisher collection, a running `systemd --user` timer (unit
-syntax only), and a physical KDE Plasma session on Wayland or X11. Known issue:
-long headlines on the native Front Page are cut off at the column edge. The story
-reader and the browser edition show them in full.
+The timer and service ran under an isolated `systemd --user` 255 manager with
+fixture sources, shortened waits and a shifted clock. That covered retry after
+a failed run, recovery at the next login, no second collection for a finished
+day, collection when the DNS check never succeeds, and release of the start limit
+by the next morning.
+
+Not verified: live publisher collection, the timer on a real desktop, and a
+physical KDE Plasma session on Wayland or X11.
+
+Known issues: long headlines on the native Front Page and compact brief are cut
+off at the column edge, and so is the header status at common window widths. The
+story reader and the browser edition show headlines in full. A source URL selected
+and copied by hand from the reader contains invisible line-break characters; use
+COPY CITATION instead.
 
 ## Current editorial-redesign status — VERIFIED WITH LISTED LIMITS
 

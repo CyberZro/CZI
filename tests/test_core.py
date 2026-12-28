@@ -1,7 +1,10 @@
+from contextlib import redirect_stdout
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from email.message import Message
+import io
 import json
+import os
 from pathlib import Path
 import platform
 import socket
@@ -13,10 +16,10 @@ from time import perf_counter
 import unittest
 from unittest.mock import patch
 
-from czi import adapters
+from czi import adapters, cli
 from czi.collection import collection_lock, refresh
 from czi.config import Paths, Preferences
-from czi.domain import Emerging, Evidence, Exploitation, Track
+from czi.domain import Emerging, Evidence, Exploitation, Track, publisher_changed
 from czi.http_client import FetchError, HTTPClient, Response, destination
 from czi.reports import archive, export_period, export_report, import_report, revision, trend_snapshot
 from czi.security import InputError, browser_link, citation, json_data, plain_html, public_address, xml_document
@@ -61,6 +64,8 @@ class FakeHTTP:
             raise AssertionError("Unapproved fixture URL")
         self.calls.append((url, etag))
         result = self.values[url]
+        if isinstance(result, list):
+            result = result.pop(0)
         if isinstance(result, Exception):
             raise result
         return result
@@ -396,6 +401,104 @@ class Storage(unittest.TestCase):
         resumed, _ = self.fetch(Response(200, payload()), trigger="app")
         self.assertEqual(resumed.status, "complete")
 
+    def test_every_unsuccessful_outcome_releases_the_slot(self):
+        for status in ("failed", "cancelled", "interrupted", "report failed"):
+            with self.subTest(status=status):
+                run = self.db.new_run("timer", str(DAY), str(DAY), AT, (KEV,))
+                self.assertIsNotNone(run)
+                self.db.finish_run(run, status, AT)
+                self.assertFalse(self.db.attempted(str(DAY), retry_before=stamp(NOW + timedelta(seconds=1))))
+        for status in ("partial", "complete"):
+            with self.subTest(status=status):
+                day = f"2026-11-{len(status):02d}"
+                self.db.finish_run(self.db.new_run("timer", day, day, AT, (KEV,)), status, AT)
+                self.assertTrue(self.db.attempted(day, retry_before=stamp(NOW + timedelta(days=1))))
+                self.assertIsNone(self.db.new_run("timer", day, day, AT, (KEV,)))
+
+    def test_failed_digest_is_written_by_the_next_scheduled_run(self):
+        with patch("czi.collection.save_digest", side_effect=sqlite3.OperationalError("database is locked")):
+            first, _ = self.fetch(Response(200, payload()), trigger="timer")
+        self.assertEqual((first.status, archive(self.db)), ("report failed", []))
+        second, _ = self.fetch(Response(200, payload()), trigger="timer")
+        self.assertEqual(second.status, "complete")
+        self.assertEqual(len(archive(self.db)), 1)
+
+    def with_sources(self, *enabled):
+        return replace(self.prefs, disabled_sources=tuple(s.id for s in SOURCES if s not in enabled))
+
+    def test_run_that_collects_nothing_is_a_failure(self):
+        hn = BY_ID["hn"]
+        down = FetchError("dns", "Fixture network is not up yet")
+        http = FakeHTTP({KEV.urls[0]: down, **dict.fromkeys(hn.urls, down),
+                         hn.urls[0]: Response(200, b"[1]"), f"{HN}item/1.json": down})
+        run = refresh(self.paths, self.db, self.with_sources(KEV, hn), trigger="timer", http=http, clock=lambda: NOW)
+        self.assertEqual([row[1:3] for row in run.sources], [("failed", 0), ("partial", 0)])
+        self.assertEqual((run.status, archive(self.db)), ("failed", []))
+        self.assertFalse(self.db.attempted(str(DAY), retry_before=stamp(NOW + timedelta(seconds=1))))
+
+    def test_sources_without_a_connection_are_retried_once_another_answers(self):
+        feed = BY_ID["sans-isc"]
+        rss = b"""<rss version="2.0"><channel><title>Fixture</title><item><title>Fixture diary</title>
+            <link>https://isc.sans.edu/diary/1</link><pubDate>Wed, 02 Dec 2026 18:00:00 GMT</pubDate></item></channel></rss>"""
+        down = FetchError("dns", "Fixture network is not up yet")
+        chosen = self.with_sources(KEV, feed)
+        http = FakeHTTP({KEV.urls[0]: [down, Response(200, payload())], feed.urls[0]: Response(200, rss)})
+        run = refresh(self.paths, self.db, chosen, trigger="app", http=http, clock=lambda: NOW)
+        self.assertEqual((run.status, [row[:2] for row in run.sources]),
+                         ("complete", [("cisa-kev", "ok"), ("sans-isc", "ok")]))
+        self.assertEqual([url for url, _ in http.calls], [KEV.urls[0], feed.urls[0], KEV.urls[0]])
+        health = {row["id"]: row for row in self.db.health()["sources"]}
+        self.assertEqual((health["cisa-kev"]["status"], health["cisa-kev"]["error"]), ("ok", None))
+        for error, answered, attempts in ((down, Response(200, rss), 2), (down, down, 1),
+                                          (FetchError("http", "Publisher returned HTTP 404", status=404),
+                                           Response(200, rss), 1)):
+            with self.subTest(kind=error.kind, attempts=attempts):
+                http = FakeHTTP({KEV.urls[0]: error, feed.urls[0]: answered})
+                refresh(self.paths, self.db, chosen, http=http, clock=lambda: NOW)
+                self.assertEqual([url for url, _ in http.calls].count(KEV.urls[0]), attempts)
+
+    def test_scheduled_command_reports_a_collision_so_the_service_retries(self):
+        env = {f"XDG_{name}_HOME": str(self.home / name.lower()) for name in ("CONFIG", "DATA", "CACHE", "STATE")}
+        with patch.dict(os.environ, env), redirect_stdout(io.StringIO()) as out:
+            paths = Paths.from_env()
+            paths.prepare()
+            with collection_lock(paths.lock) as held:
+                self.assertTrue(held)
+                self.assertEqual(cli.main(["refresh", "--scheduled"]), 2)
+                self.assertEqual(cli.main(["refresh"]), 0)
+        self.assertEqual(out.getvalue().count("already running"), 2)
+
+    def test_only_publisher_content_counts_as_a_revision(self):
+        before = adapters.kev(KEV, payload(), NOW).observations[0].payload()
+        for name, value, expected in (
+                ("title", "CVE-2026-1234 · Publisher edit", True), ("source_date", "2026-12-04", True),
+                ("published_at", "2026-12-03T10:00:00Z", False), ("publisher", "U.S. CISA", False),
+                ("canonical_url", "https://www.cisa.gov/elsewhere", False), ("confidence", "Reworded.", False)):
+            with self.subTest(field=name):
+                self.assertNotEqual(before[name], value)
+                self.assertEqual(publisher_changed(before, before | {name: value}), expected)
+        dated = before | {"published_at": "2026-12-03T10:00:00Z"}
+        self.assertTrue(publisher_changed(dated, dated | {"published_at": "2026-12-03T11:00:00Z"}))
+
+    def test_revision_of_one_source_does_not_mark_another_sources_text(self):
+        lower, shown = BY_ID["arxiv-ai"], BY_ID["arxiv-ai-security"]
+        self.assertLess(lower.priority, shown.priority)
+        edited = ATOM.replace("00101v1", "00101v2").replace("measurement", "measurement, revised")
+
+        def collect(source, text):
+            run = self.db.new_run("manual", None, str(DAY), AT, (source,))
+            self.db.start_source(run, source.id, AT)
+            self.db.finish_source(run, source, AT, adapters.arxiv(source, text.encode(), NOW).observations, "ok")
+            return self.db.list_findings()[0]
+
+        collect(lower, ATOM)
+        collect(shown, ATOM)
+        row = collect(lower, edited)
+        self.assertEqual((row["title"], row["material_at"]), ("Formal verification measurement", None))
+        row = collect(shown, edited)
+        self.assertEqual(row["title"], "Formal verification measurement, revised")
+        self.assertTrue(row["material_at"])
+
     def test_app_wording_change_is_versioned_but_is_not_a_publisher_revision(self):
         self.fetch(Response(200, payload(day="2026-07-01")))
         event = self.db.list_findings()[0]["event_id"]
@@ -416,7 +519,7 @@ class Storage(unittest.TestCase):
         self.assertIsNone(item["material_at"])
         self.assertEqual(item["relevance_basis"], "Catalog date (day precision)")
         self.assertEqual([r["reason"] for r in item["revisions"]],
-                         ["CZI presentation update", "New source observation"])
+                         ["Link or CZI presentation update", "New source observation"])
         self.assertEqual(item["observation"]["confidence"], "Reworded by a CZI update.")
         with self.db.read() as db:
             counts = tuple(db.execute("SELECT found, changed FROM source_runs WHERE run_id=?", (run.run_id,)).fetchone())
@@ -447,6 +550,23 @@ class Storage(unittest.TestCase):
                                    ("somware", 0), ("ransom missing", 0)):
                 with self.subTest(engine=name, text=text):
                     self.assertEqual(len(db.list_findings(text=text)), expected)
+
+    def test_whole_words_rank_before_prefix_matches_and_short_words_stay_exact(self):
+        titles = ["Oracle AI gateway"] + [f"Application {name}" for name in ("Airflow", "Golang", "Organizer")]
+        records = [adapters.kev(KEV, payload(title, number=2000 + i), NOW).observations[0]
+                   for i, title in enumerate(titles)]
+        records.append(adapters.kev(KEV, payload("App store flaw", number=3000, day="2020-01-01"), NOW).observations[0])
+        plain = Database(self.home / "plain.sqlite3", fts=False)
+        for name, db in (("fts", self.db), ("fallback", plain)):
+            run = db.new_run("manual", None, str(DAY), AT, (KEV,))
+            db.start_source(run, KEV.id, AT)
+            db.finish_source(run, KEV, AT, records, "ok")
+            for text, expected in (("ai", ["Oracle AI gateway"]), ("go", []), ("or", []), ("ora", ["Oracle AI gateway"])):
+                with self.subTest(engine=name, text=text):
+                    self.assertEqual([row["title"].split(" · ")[1] for row in db.list_findings(text=text)], expected)
+            with self.subTest(engine=name, text="app"):
+                found = [row["title"].split(" · ")[1] for row in db.list_findings(text="app")]
+                self.assertEqual((len(found), found[0]), (4, "App store flaw"))
 
     def test_report_import_original_correction_backup_no_clobber(self):
         src = self.home / "fixture.md"
