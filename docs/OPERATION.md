@@ -19,31 +19,92 @@ only the Python standard library. Use the official Arch
 [pyside6 package](https://archlinux.org/packages/extra/x86_64/pyside6/)
 if needed. Follow normal Garuda upgrade practice for system package changes
 and do not perform a partial Arch upgrade. The portable Python distribution
-instead declares PySide6 Essentials and the setuptools build backend. No
-browser engine, GPU or server is required.
+instead declares PySide6 Essentials and the setuptools build backend. The
+native publication requires no browser engine, GPU or server.
 
-Run `PYTHONPATH=src python -m czi` from the repository root to open the
-dashboard. It creates owner-only local CZI data and an initial SQLite schema.
+Run `PYTHONPATH=src python3 -m czi` from the repository root to open the
+Front Page. It creates owner-only local CZI data and an initial SQLite schema.
 Click **Refresh sources** to start the worker. Closing during a run requests
 cancellation. Completed source transactions are retained. Interrupted runs
 are marked on the next collection lease acquisition.
 
+## Optional browser publication
+
+Start the read-only loopback bridge. The checkout includes a prebuilt
+`web/dist/`, so running it does not need Node.js.
+
+```sh
+PYTHONPATH=src python3 -m czi web --port 8765
+```
+
+After changing anything under `web/`, rebuild with Node.js/npm and commit the
+new `web/dist/` together with its source.
+
+```sh
+cd web
+npm ci
+npm run typecheck
+npm run build
+```
+
+Open `http://127.0.0.1:8765/`. Stop the server with Ctrl+C. The server reads
+the same XDG SQLite database as the native application; it does not refresh
+publishers, expose native private notes, or accept writes. It does return your
+native tags, saved flag and reading state with each story. A missing `web/dist/`
+is an explicit startup error, not a reason to fetch or generate source stories.
+
+For interface development, keep the bridge running and execute `npm run dev`
+from `web/`. Open `http://127.0.0.1:5173/`. The Vite proxy rewrites API request
+Host headers to the bridge port. `npm run preview` serves a built interface at
+`http://127.0.0.1:4173/`, but the production `czi web` server remains the
+required API endpoint; preview proxying is not configured.
+
+The production browser registers a shell service worker. API responses are
+always network reads and are never service-worker cached. A successful edition
+is separately cached for offline recovery. Browser saved/read/theme state uses
+browser-local storage and is not synchronized with native notes or review state.
+
+## Verification commands
+
+These commands are release checks, not a record that they have passed. Run them
+from the checkout after installing the relevant dependencies. Collection tests
+use fixtures and do not contact publishers.
+
+```sh
+PYTHONPATH=src python3 -B -m unittest discover -s tests -v
+QT_QPA_PLATFORM=offscreen PYTHONPATH=src python3 -B -m unittest discover -s tests -p test_ui.py -v
+npm --prefix web run typecheck
+npm --prefix web run build
+```
+
+Visual verification remains a separate gate: inspect the front page and an open
+reader at 1440×900, 1920×1080 and 390×844 in both themes; probe console/page
+errors, internal assets, broken images, horizontal overflow, reader measure,
+navigation, search, saved reading and offline/error behavior. Do not infer these
+results from a successful build.
+
 ## Optional desktop installation
 
-Review destinations first. For an upgrade, quit CZI, stop the optional timer,
-take a verified backup and move the prior `czi-app/czi` directory aside.
+Review destinations first. For an upgrade, quit CZI and stop both optional
+units with `systemctl --user stop cyberzro-intelligence.timer
+cyberzro-intelligence.service`. Stopping only the timer leaves a pending retry
+running. Then take a verified backup and move the prior `czi-app/czi` and
+`czi-app/web` directories aside.
 
 ```sh
 install -d -m 0700 "$HOME/.local/share/czi-app"
 install -d "$HOME/.local/bin" "${XDG_DATA_HOME:-$HOME/.local/share}/applications"
 install -d "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 cp -a src/czi "$HOME/.local/share/czi-app/"
+install -d "$HOME/.local/share/czi-app/web"
+cp -a web/dist "$HOME/.local/share/czi-app/web/"
 install -m 0755 packaging/czi "$HOME/.local/bin/czi"
 install -m 0644 packaging/desktop/cyberzro-intelligence.desktop "${XDG_DATA_HOME:-$HOME/.local/share}/applications/"
 install -m 0644 packaging/desktop/cyberzro-intelligence.svg "${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps/"
 ```
 
-These commands copy source, launcher and icon into the user's profile. The
+These commands copy source, browser edition, launcher and icon into the
+user's profile. Omit the two `web` lines if you do not use `czi web`. The
 launcher uses the system Python in isolated import mode with the installed
 CZI directory added to its import path. The desktop entry requires `czi` on
 the graphical session's PATH. If missing, use `"$HOME/.local/bin/czi"` or
@@ -54,9 +115,12 @@ optional. Always-on-top is a compositor request, not a Wayland guarantee.
 
 Enable application-open scheduling in Settings to opt in. It checks
 periodically and catches up the same day after wake after 09:30 Central.
-A failed scheduled attempt is not retried automatically. Manual refresh
-remains available. A scheduled time is a start target, not a completion
-guarantee.
+A day is consumed once a run collects from at least one source and writes its
+digest. Otherwise, including after a cancelled or interrupted run, the open
+application tries that day again after 15 minutes. If the network comes up
+during a run, sources that had no connection are tried once more at the end.
+Publisher backoff still applies. Manual refresh remains available. A scheduled
+time is a start target, not a completion guarantee.
 
 The packaged timer is optional and disabled until installed and enabled.
 Verify its calendar expression first. The timer selects the most recent due
@@ -77,8 +141,16 @@ journalctl --user -u cyberzro-intelligence.service --no-pager -n 30
 
 Expected results are the next Central 09:30 time, the new user timer entry
 and its service outcome after invocation. Enabling the timer can trigger a
-persistent catch-up. Exit 3 means partial collection and a possible partial
-digest. Exit 2 denotes failure or a rejected operation.
+persistent catch-up. The service waits up to a minute for DNS before it
+starts, which covers a catch-up at login before the network is up. Exit 3
+means partial collection and a possible partial digest, and the service
+treats it as success. Exit 2 denotes failure or a rejected operation, or that
+another collection is already running. The service tries again 10 minutes
+later, at most six times in two hours of awake time. Logging out drops a
+pending retry, so the timer also checks the due day two minutes after each
+login. To retry at once after six failures, run `systemctl --user reset-failed
+cyberzro-intelligence.service` and start the service. Offline mode also exits
+2, so disable the timer if you intend to stay offline.
 
 ## Collection and archive operations
 

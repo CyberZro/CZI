@@ -92,6 +92,28 @@ class Observation:
         return digest_json(payload)
 
 
+# Fields and metadata whose wording or classification CZI chooses, plus links and the edit noise digest() ignores.
+_CZI_AUTHORED = frozenset({"confidence", "claims", "evidence", "finding_type", "track", "subtrack", "publisher",
+                           "updated_at", "original_url", "canonical_url", "source_record_id"})
+_CZI_METADATA = frozenset({"Affected / patched versions", "Vulnerability mechanism",
+                           "Platforms and prerequisites"})
+
+
+def publisher_changed(before: dict[str, Any], after: dict[str, Any]) -> bool:
+    """Whether two stored payloads differ in what the publisher said, not in how CZI describes or links it.
+
+    Adapters choose which keys exist, so a key present on one side only is a CZI change.
+    """
+    fields = (before.keys() & after.keys()) - _CZI_AUTHORED - {"metadata"}
+    if before.get("published_at") is None or after.get("published_at") is None:
+        # CZI drops a timestamp that is ahead of the local clock, and accepts it once the clock is right.
+        fields -= {"published_at"}
+    if any(before[name] != after[name] for name in fields):
+        return True
+    old, new = before["metadata"], after["metadata"]
+    return any(old[name] != new[name] for name in (old.keys() & new.keys()) - _CZI_METADATA)
+
+
 def digest_json(data: Any) -> str:
     return hashlib.sha256(json.dumps(data, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
                           .encode()).hexdigest()

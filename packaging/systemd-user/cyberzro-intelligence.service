@@ -1,10 +1,21 @@
 [Unit]
 Description=CyberZro Intelligence public-source collection
-ConditionPathIsExecutable=%h/.local/bin/czi
+ConditionFileIsExecutable=%h/.local/bin/czi
+# With Restart= below: at most six attempts in a row. Six can take 108 minutes, and this clock stops during
+# suspend, so the window is only a little longer. A much longer one could block the next morning's run.
+StartLimitIntervalSec=2h
+StartLimitBurst=6
 
 [Service]
 Type=oneshot
+# User units cannot order after the system's network-online.target, so give DNS up to a minute to come up.
+# The "-" lets CZI run even if this name never resolves. It is only the CISA source's host.
+ExecStartPre=-/usr/bin/timeout 60 /bin/sh -c 'until getent ahosts raw.githubusercontent.com >/dev/null; do sleep 4; done'
 ExecStart=%h/.local/bin/czi refresh --scheduled
-TimeoutStartSec=180
+TimeoutStartSec=240
+# Exit 3 is a partial collection: some sources succeeded and the day is recorded.
+SuccessExitStatus=3
+Restart=on-failure
+RestartSec=10min
 UMask=0077
 NoNewPrivileges=yes

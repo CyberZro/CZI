@@ -10,7 +10,7 @@ from typing import Iterable
 import unicodedata
 
 from .config import private_file
-from .domain import Evidence, Exploitation, Observation, Track
+from .domain import Evidence, Exploitation, Observation, Track, publisher_changed
 from .editorial import assess
 from .schema import FTS, MIGRATIONS, SCHEMA_VERSION
 from .security import InputError, citation, one_line
@@ -19,6 +19,8 @@ from .timekeeping import civil_start, iso_day, stamp
 
 _TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
 _PAPER_UPDATE = re.compile(r"v(?:[2-9]|[1-9][0-9]+)$", re.ASCII)
+# Outcomes that leave a scheduled day open for another attempt.
+_UNFINISHED = "('failed','cancelled','interrupted','report failed')"
 
 
 def _search_token(value: str) -> str:
@@ -26,8 +28,18 @@ def _search_token(value: str) -> str:
                    if unicodedata.category(ch) != "Mn")
 
 
-def _all_tokens(content: str, wanted: str) -> int:
-    return int(set(wanted.split()).issubset(_TOKEN.findall(_search_token(content))))
+def _by_prefix(term: str) -> bool:
+    """Short words such as AI or OR would match too much, and CVE-2026-1234 must not find CVE-2026-12345."""
+    return len(term) > 2 and not term.isdigit()
+
+
+def _token_match(content: str, wanted: str) -> int:
+    """2 when every term is a whole word, 1 when some only start one, 0 otherwise."""
+    found, terms = set(_TOKEN.findall(_search_token(content))), wanted.split()
+    if found.issuperset(terms):
+        return 2
+    return int(all(term in found or (_by_prefix(term) and any(word.startswith(term) for word in found))
+                   for term in terms))
 
 
 class Database:
@@ -127,6 +139,9 @@ class Database:
                     (SELECT id FROM collection_runs WHERE status='running')""", (started,))
             db.execute("""UPDATE collection_runs SET completed_at=?, status='interrupted'
                 WHERE status='running'""", (started,))
+            # Only a run that collected and reported something consumes its day. Publisher backoff is enforced separately.
+            db.execute(f"""UPDATE collection_runs SET scheduled_day=NULL
+                WHERE scheduled_day=? AND status IN {_UNFINISHED}""", (slot,))
             if slot is not None and db.execute(
                     "SELECT 1 FROM collection_runs WHERE scheduled_day=?", (slot,)).fetchone():
                 return None
@@ -136,12 +151,17 @@ class Database:
                            ((cur.lastrowid, source.id) for source in sources))
             return cur.lastrowid
 
-    def attempted(self, slot: str) -> bool:
+    def attempted(self, slot: str, *, retry_before: str = "") -> bool:
+        """Whether the slot is taken. An unsuccessful attempt last active before retry_before no longer counts."""
         with self.read() as db:
-            return db.execute("SELECT 1 FROM collection_runs WHERE scheduled_day=?", (slot,)).fetchone() is not None
+            return db.execute(f"""SELECT 1 FROM collection_runs WHERE scheduled_day=? AND NOT
+                ((status='running' OR status IN {_UNFINISHED})
+                 AND coalesce(completed_at, started_at)<?)""", (slot, retry_before)).fetchone() is not None
 
     def start_source(self, run_id: int, source_id: str, started: str) -> None:
         with self.write() as db:
+            # A run can try a source twice. Its recorded errors describe the latest attempt.
+            db.execute("DELETE FROM source_errors WHERE run_id=? AND source_id=?", (run_id, source_id))
             db.execute("""UPDATE source_runs SET status='running', started_at=? WHERE run_id=? AND source_id=?""",
                        (started, run_id, source_id))
 
@@ -193,7 +213,7 @@ class Database:
                 and (source.id != "cisa-kev" or obs.exploitation_status != Exploitation.KEV
                      or obs.evidence != Evidence.VERIFIED or obs.cve_ids != (obs.source_record_id,))):
             raise InputError("Evidence policy refused the exploitation designation")
-        old = db.execute("""SELECT o.id, o.event_id, v.id AS version_id, v.digest
+        old = db.execute("""SELECT o.id, o.event_id, v.id AS version_id, v.digest, v.payload
             FROM source_observations o JOIN observation_versions v ON v.observation_id=o.id
             WHERE o.source_id=? AND o.source_record_id=? ORDER BY v.id DESC LIMIT 1""",
                          (obs.source_id, obs.source_record_id)).fetchone()
@@ -212,19 +232,25 @@ class Database:
         db.execute("UPDATE events SET last_seen_at=? WHERE id=?", (at, event_id))
         if old and old["digest"] == digest:
             return False
+        payload = json.dumps(obs.payload(), ensure_ascii=True)
+        revised = old is not None and publisher_changed(json.loads(old["payload"]), json.loads(payload))
         version = db.execute("""INSERT INTO observation_versions(observation_id,digest,collected_at,payload)
-            VALUES(?,?,?,?)""", (obs_id, digest, at, json.dumps(obs.payload(), ensure_ascii=True))).lastrowid
+            VALUES(?,?,?,?)""", (obs_id, digest, at, payload)).lastrowid
         db.execute("INSERT OR IGNORE INTO event_tracks(event_id,track) VALUES(?,?)", (event_id, obs.track))
         db.execute("""INSERT INTO event_revisions(event_id,previous_version_id,version_id,created_at,reason)
             VALUES(?,?,?,?,?)""", (event_id, old["version_id"] if old else None, version, at,
-                                   "Material source revision" if old else "New source observation"))
+                                   "Material source revision" if revised else
+                                   "Link or CZI presentation update" if old else "New source observation"))
         db.executemany("INSERT INTO claims(version_id,statement,evidence,qualifier,citation_url) VALUES(?,?,?,?,?)",
                        ((version, claim.statement, claim.evidence, claim.qualifier, claim.url)
                         for claim in obs.claims if citation(claim.url)))
-        if old:
-            db.execute("UPDATE events SET material_at=? WHERE id=?", (at, event_id))
+        if revised:
+            # An event shows one source's text, so another source's edit must not mark that text as revised.
+            db.execute("""UPDATE events SET material_at=? WHERE id=? AND ?=(SELECT o.id FROM source_observations o
+                JOIN sources s ON s.id=o.source_id WHERE o.event_id=events.id
+                ORDER BY s.priority DESC, o.id ASC LIMIT 1)""", (at, event_id, obs_id))
         self._project(db, event_id)
-        return True
+        return revised or old is None
 
     @staticmethod
     def _project(db, event_id: int) -> None:
@@ -269,8 +295,9 @@ class Database:
     def query(self, db, *, track: Track | None = None, text: str = "", saved=False, urgent=False,
               evidence: str = "", subtrack: str = "",
               since: str | None = None, until: str | None = None, qualifying=False,
-              material=False, event_id: int | None = None, weights=(5, 3, 2), limit=150, offset=0) -> list[dict]:
-        params, where = [], []
+              material=False, event_id: int | None = None, weights=(5, 3, 2), limit=150, offset=0,
+              newest=False) -> list[dict]:
+        params, where, order, ordering = [], [], [], []
         joins = ""
         tokens = _TOKEN.findall(text[:160])[:12]
         if text.strip() and not tokens:
@@ -278,11 +305,16 @@ class Database:
         if tokens and self.fts:
             joins = " JOIN findings_fts ON findings_fts.rowid=f.event_id "
             where.append("findings_fts MATCH ?")
-            params.append(" AND ".join('"' + token + '"' for token in tokens))
+            params.append(" AND ".join(f'"{token}"' + "*" * _by_prefix(_search_token(token)) for token in tokens))
+            order.append("f.event_id IN (SELECT rowid FROM findings_fts WHERE findings_fts MATCH ?) DESC")
+            ordering.append(" AND ".join(f'"{token}"' for token in tokens))
         elif tokens:
-            db.create_function("czi_token_match", 2, _all_tokens, deterministic=True)
-            where.append("czi_token_match(f.title || ' ' || f.summary || ' ' || f.identifiers, ?)")
+            db.create_function("czi_token_match", 2, _token_match, deterministic=True)
+            matched = "czi_token_match(f.title || ' ' || f.summary || ' ' || f.identifiers, ?)"
+            where.append(matched)
+            order.append(matched + " DESC")
             params.append(" ".join(_search_token(term) for term in tokens))
+            ordering.append(params[-1])
         if track:
             where.append("EXISTS(SELECT 1 FROM event_tracks t WHERE t.event_id=f.event_id AND t.track=?)")
             params.append(track)
@@ -310,13 +342,16 @@ class Database:
             where.append("e.id=?")
             params.append(event_id)
         clauses = (" WHERE " + " AND ".join(where)) if where else ""
+        if not newest:
+            order.append("f.urgent DESC, (f.urgency*?+f.significance*?+f.opportunity*?) DESC")
+            ordering.extend(weights)
+        order.append("f.relevance_at DESC, f.event_id DESC")
         cursor = db.execute("""SELECT f.*, e.event_key, e.first_seen_at, e.last_seen_at, e.material_at,
             v.payload, v.digest, coalesce(u.saved,0) AS saved, coalesce(u.review,'Unread') AS review
             FROM findings f JOIN events e ON e.id=f.event_id JOIN observation_versions v ON v.id=f.version_id
             LEFT JOIN user_state u ON u.event_id=f.event_id """ + joins + clauses +
-            """ ORDER BY f.urgent DESC, (f.urgency*?+f.significance*?+f.opportunity*?) DESC,
-            f.relevance_at DESC, f.event_id DESC LIMIT ? OFFSET ?""",
-                            [*params, *weights, min(1000, max(1, limit)), max(0, offset)])
+                            " ORDER BY " + ", ".join(order) + " LIMIT ? OFFSET ?",
+                            [*params, *ordering, min(1000, max(1, limit)), max(0, offset)])
         rows = []
         for item in cursor:
             row = dict(item)

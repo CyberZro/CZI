@@ -92,6 +92,7 @@ class Preferences:
     notifications: bool = False
     compact_on_top: bool = False
     density: str = "comfortable"
+    theme: str = "dark"
     accent: str = "violet"
     disabled_sources: tuple[str, ...] = ()
     optional_sources: tuple[str, ...] = ()
@@ -118,6 +119,7 @@ class Preferences:
                 **{key: doc.get(key, False) is True for key in
                    ("offline", "schedule", "notifications", "compact_on_top")},
                 density=doc.get("density") if doc.get("density") in ("comfortable", "compact") else "comfortable",
+                theme=doc.get("theme") if doc.get("theme") in ("dark", "light") else "dark",
                 accent=doc.get("accent") if doc.get("accent") in ("violet", "blue", "green") else "violet",
                 disabled_sources=tuple(x for x in _list(doc.get("disabled_sources"))[:64]
                                        if isinstance(x, str) and len(x) <= 64),
